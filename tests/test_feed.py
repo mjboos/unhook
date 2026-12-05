@@ -9,6 +9,7 @@ import pytest
 from tests.conftest import make_post, make_post_mock
 from unhook.feed import (
     consolidate_threads_to_posts,
+    create_client,
     fetch_feed_posts,
     find_self_threads,
     parse_timestamp,
@@ -376,3 +377,27 @@ def test_fetch_feed_posts_respects_limit_mid_page(mock_env_vars):
         result = fetch_feed_posts(limit=2, since_days=7)
 
         assert len(result) == 2
+
+
+def test_fetch_feed_posts_exact_cutoff_and_shared_client(mock_env_vars):
+    """An exact ``since`` overrides day counting, and a given client is reused."""
+    since = datetime(2026, 11, 23, 18, tzinfo=UTC)
+    inside = make_post_mock(1, "inside", "2026-11-23T18:30:00Z")
+    outside = make_post_mock(2, "outside", "2026-11-23T17:59:00Z")
+    client = MagicMock()
+    client.get_timeline.return_value = MagicMock(feed=[inside, outside], cursor=None)
+
+    with patch("unhook.feed.Client") as client_class:
+        posts = fetch_feed_posts(limit=10, since=since, client=client)
+
+    client_class.assert_not_called()
+    assert [p["post"]["record"]["text"] for p in posts] == ["inside"]
+
+
+def test_create_client_logs_in(mock_env_vars):
+    """It logs in with the handle and app password from the environment."""
+    with patch("unhook.feed.Client") as client_class:
+        client = create_client()
+
+    client.login.assert_called_once_with("test.bsky.social", "test-password")
+    assert client is client_class.return_value

@@ -4,17 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pandas as pd
 import typer
 
+from unhook.constants import DEFAULT_GEMINI_MODEL
+from unhook.digest_collect import (
+    DEFAULT_LIMIT,
+    DEFAULT_MAX_THREADS,
+    DEFAULT_MIN_REPLIES,
+)
 from unhook.epub_service import export_recent_posts_to_epub
 from unhook.feed import fetch_feed_posts
 from unhook.window import (
     DEFAULT_ANCHOR,
     DEFAULT_WINDOW_HOURS,
+    WEEK_HOURS,
+    Window,
     digest_window,
     trailing_window,
 )
@@ -99,6 +108,137 @@ def export_epub(
     typer.echo(f"Saved EPUB to {output_path}")
 
 
+def _resolve_window(
+    since_days: float | None, window_hours: float, anchor: datetime | None
+) -> Window:
+    """The period to digest: the last closed calendar period, or a backfill."""
+    now = datetime.now(UTC)
+    if since_days is not None:
+        window = trailing_window(now, since_days)
+        typer.echo(f"Backfill window: {window.start:%Y-%m-%d %H:%M} -> now")
+        return window
+
+    window = digest_window(
+        now,
+        window_hours=window_hours,
+        anchor=anchor.astimezone(UTC) if anchor else DEFAULT_ANCHOR,
+    )
+    typer.echo(
+        f"Digest window: {window.start:%a %Y-%m-%d %H:%M} -> "
+        f"{window.end:%a %Y-%m-%d %H:%M} UTC ({window.hours:g}h)"
+    )
+    return window
+
+
+@app.command()
+def bsky_digest(
+    output_dir: Path = typer.Option(Path("exports"), help="Directory to save EPUBs"),
+    window_hours: float = typer.Option(
+        WEEK_HOURS,
+        help=(
+            "Length of each digest period in hours, measured from a fixed "
+            "anchor so consecutive runs tile exactly. 168 is weekly"
+        ),
+    ),
+    anchor: datetime = typer.Option(
+        None,
+        formats=["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"],
+        help="Any instant sitting on a period boundary (default: Mon 18:00 UTC)",
+    ),
+    since_days: float = typer.Option(
+        None,
+        help=(
+            "Ignore the schedule and include the last N days. For manually "
+            "backfilling a missed run; repeated use re-sends content"
+        ),
+    ),
+    limit: int = typer.Option(
+        DEFAULT_LIMIT, help="Maximum number of timeline posts to fetch"
+    ),
+    model: str = typer.Option(
+        None,
+        envvar="GEMINI_MODEL",
+        help=f"Gemini model to use (default: {DEFAULT_GEMINI_MODEL})",
+    ),
+    min_replies: int = typer.Option(
+        DEFAULT_MIN_REPLIES,
+        help="Replies a post needs before its conversation is fetched in full",
+    ),
+    max_threads: int = typer.Option(
+        DEFAULT_MAX_THREADS, help="Maximum number of conversations to fetch in full"
+    ),
+    file_prefix: str = typer.Option(
+        "bluesky-digest", help="Filename prefix for the EPUB"
+    ),
+    report_json: Path = typer.Option(
+        None,
+        help="Write the model's plan and what its IDs refer to as JSON to this path",
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="Write the prompt to the output directory instead of calling Gemini",
+    ),
+) -> None:
+    """Summarise your Bluesky timeline into a sectioned weekly digest EPUB.
+
+    One Gemini call clusters the week's posts into topics, picks shared
+    links worth reading (with who shared them and how they reacted),
+    in-depth conversations, AI/ML workflow posts and memes. Conversations
+    and posts are reprinted from Bluesky's data, never from the model.
+
+    Requires BLUESKY_HANDLE, BLUESKY_APP_PASSWORD and GEMINI_API_KEY.
+    """
+    from dotenv import load_dotenv
+
+    from unhook.digest_llm import DigestModelError, GeminiSummarizer
+    from unhook.digest_service import export_bsky_digest
+
+    load_dotenv()
+    summarizer = None
+    if not dry_run:
+        if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+            typer.echo("Error: set GEMINI_API_KEY (or pass --dry-run)", err=True)
+            raise typer.Exit(1)
+        # Typer reads GEMINI_MODEL before .env is loaded, so check again here.
+        model = model or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+        summarizer = GeminiSummarizer(model=model)
+
+    window = _resolve_window(since_days, window_hours, anchor)
+
+    try:
+        result = asyncio.run(
+            export_bsky_digest(
+                output_dir=output_dir,
+                window=window,
+                summarizer=summarizer,
+                limit=limit,
+                file_prefix=file_prefix,
+                min_replies=min_replies,
+                max_threads=max_threads,
+            )
+        )
+    except DigestModelError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    for line in result.summary_lines():
+        typer.echo(line)
+
+    if report_json:
+        report_json.parent.mkdir(parents=True, exist_ok=True)
+        report_json.write_text(json.dumps(result.to_dict(), indent=2))
+        typer.echo(f"Wrote run report to {report_json}")
+
+    if result.output_path:
+        typer.echo(f"Saved EPUB to {result.output_path}")
+    elif result.prompt_path:
+        typer.echo(f"Dry run: wrote prompt to {result.prompt_path}")
+    else:
+        typer.echo("No posts found in the window. Skipping.", err=True)
+        raise typer.Exit(0)
+
+
 @app.command()
 def gmail_to_kindle(
     output_dir: Path = typer.Option(Path("exports"), help="Directory to save EPUBs"),
@@ -172,20 +312,7 @@ def gmail_to_kindle(
         label=label,
     )
 
-    now = datetime.now(UTC)
-    if since_days is not None:
-        window = trailing_window(now, since_days)
-        typer.echo(f"Backfill window: {window.start:%Y-%m-%d %H:%M} -> now")
-    else:
-        window = digest_window(
-            now,
-            window_hours=window_hours,
-            anchor=anchor.astimezone(UTC) if anchor else DEFAULT_ANCHOR,
-        )
-        typer.echo(
-            f"Digest window: {window.start:%a %Y-%m-%d %H:%M} -> "
-            f"{window.end:%a %Y-%m-%d %H:%M} UTC ({window.hours:g}h)"
-        )
+    window = _resolve_window(since_days, window_hours, anchor)
 
     output_path = asyncio.run(
         export_gmail_to_epub(

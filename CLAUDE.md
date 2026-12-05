@@ -8,8 +8,9 @@ Unhook is a tool designed to help users reclaim their attention from social medi
 
 1. **Feed fetching**: Fetch Bluesky timeline or author feed posts, with self-thread detection and consolidation, and save to parquet files
 2. **EPUB creation**: Filter posts by length, deduplicate, handle reposts and quoted posts, download and compress images, and export as EPUB
-3. **Newsletter digests**: Fetch newsletters from a Gmail label and export as EPUB (`gmail-to-kindle`) — this is the scheduled path. A Substack JSON API path (`substack-to-kindle`) exists for manual use, but cannot be scheduled on GitHub Actions: Cloudflare returns 403 for every `*.substack.com` publication from runner IPs
-4. **Kindle delivery**: Scheduled GitHub Actions workflows email EPUBs to a Kindle address (weekly for Bluesky, four times a week for newsletters)
+3. **Weekly Bluesky digest**: One Gemini call clusters a week of timeline posts into topics with summaries, picks shared links (with sharers and their reactions), in-depth conversations, AI/ML workflow posts and memes; `bsky-digest` builds a sectioned EPUB from the answer. This replaced the plain Bluesky EPUB in the scheduled workflow
+4. **Newsletter digests**: Fetch newsletters from a Gmail label and export as EPUB (`gmail-to-kindle`) — this is the scheduled path. A Substack JSON API path (`substack-to-kindle`) exists for manual use, but cannot be scheduled on GitHub Actions: Cloudflare returns 403 for every `*.substack.com` publication from runner IPs
+5. **Kindle delivery**: Scheduled GitHub Actions workflows email EPUBs to a Kindle address (weekly for the Bluesky digest, four times a week for newsletters)
 
 ## Development Setup
 
@@ -30,6 +31,12 @@ BLUESKY_APP_PASSWORD=your-app-password
 ```
 
 Generate an app password at: https://bsky.app/settings/app-passwords
+
+For the weekly Bluesky digest, also set a Gemini API key (Google AI Studio):
+```bash
+GEMINI_API_KEY=your-gemini-api-key
+GEMINI_MODEL=gemini-3.8-flash          # optional; this is the default
+```
 
 For Gmail/newsletter features, set environment variables:
 ```bash
@@ -60,6 +67,34 @@ uv run unhook export-epub --repost-min-length 300    # minimum repost length
 uv run unhook export-epub --file-prefix my-digest    # custom filename prefix
 uv run unhook export-epub --output-dir ./out         # custom output directory
 ```
+
+### Weekly Bluesky Digest
+Summarise the week's timeline with one Gemini call and export a sectioned
+EPUB. This is what `kindle.yml` sends every Monday:
+```bash
+uv run unhook bsky-digest                            # last closed week, Mon 18:00 -> Mon 18:00 UTC
+uv run unhook bsky-digest --since-days 3             # backfill a missed run
+uv run unhook bsky-digest --dry-run                  # write the prompt to exports/, no model call
+uv run unhook bsky-digest --report-json run.json     # model's plan + what each ID refers to
+uv run unhook bsky-digest --model gemini-3.5-flash-lite
+uv run unhook bsky-digest --min-replies 5 --max-threads 25   # which conversations are fetched
+```
+
+The window uses the same fixed-anchor tiling as the newsletter digest
+(`window.py`), with 168-hour periods, so each post is sent exactly once.
+
+The model never reproduces content. Every post, link and conversation gets
+a short ID (`P12`, `L3`, `T2`); the model answers with a `DigestPlan` that
+cites IDs and adds only the texts it must write (cluster summaries, what a
+link is and how its sharers reacted, discussion titles and summaries).
+`clean_plan` drops IDs the model invented. Names, quotes, links and full
+conversations in the EPUB come from Bluesky's data. Memes are the model's
+picks that also beat `MEME_LIKES_QUANTILE` of the week's likes.
+
+Conversations are fetched in full with `get_post_thread`, because the
+timeline only shows replies from people you follow. Candidates are window
+posts with at least `--min-replies` replies plus roots of conversations
+your network replied in; the latter rank first.
 
 ### Gmail to Kindle EPUB
 Fetch emails from a Gmail label and export as EPUB. This is the scheduled
@@ -199,6 +234,7 @@ uv run tox -e pre-commit
 - Commands:
   - `fetch`: Fetch Bluesky timeline posts and save to parquet
   - `export-epub`: Fetch posts and export as EPUB with images
+  - `bsky-digest`: Weekly Bluesky digest, clustered and summarised by Gemini
   - `gmail-to-kindle`: Fetch Gmail emails by label and export as EPUB
   - `substack-to-kindle`: Fetch Substack posts via JSON API and export as EPUB
   - `list-subscriptions`: List Substack subscriptions to build `SUBSTACK_PUBLICATIONS`
@@ -211,6 +247,10 @@ uv run tox -e pre-commit
   - `constants.py`: Bluesky API type constants and helpers
   - `epub_builder.py`: EPUB file builder for Bluesky posts (markdown to HTML, image embedding)
   - `epub_service.py`: Orchestrates feed fetching, image downloading/compression, repost handling, and EPUB export
+  - `digest_collect.py`: Bluesky digest inputs: posts with IDs (reposts merged, self-threads folded in), shared links grouped by normalised URL (link cards, text links and quoted posts), and full conversations from `get_post_thread`
+  - `digest_llm.py`: The single Gemini call (`google-genai`, structured output into the `DigestPlan` pydantic schema), the prompt, and `clean_plan`
+  - `digest_epub.py`: Sectioned digest EPUB (overview, topics, discussions, AI/ML workflows, memes)
+  - `digest_service.py`: Digest orchestration, meme filtering by likes, size fallback, run report
   - `gmail_service.py`: Gmail IMAP client for fetching emails by label, filtered to an exact `Window` (IMAP `SINCE` is only date-granular, so it serves as a coarse prefilter)
   - `window.py`: Digest windows that tile the calendar from a fixed anchor, so a stateless digest neither repeats nor skips content
   - `email_content.py`: Email content parsing (HTML/text bodies, inline images, external image extraction)
@@ -223,7 +263,7 @@ uv run tox -e pre-commit
 - `.github/workflows/`: CI/CD workflows
   - `test.yml`: Runs tests and pre-commit on push/PR to main (Ubuntu + Windows, Python 3.12)
   - `integration.yml`: Manual dispatch for Bluesky integration test with EPUB export
-  - `kindle.yml`: Weekly Bluesky EPUB to Kindle (Saturday 18:00 UTC)
+  - `kindle.yml`: Weekly Bluesky digest to Kindle, Monday 18:00 UTC, the boundary of the 168-hour digest window. Needs the `GEMINI_API_KEY` secret; an optional `GEMINI_MODEL` repository variable overrides the model. A failed run can be re-dispatched any time before the next Monday and rebuilds the same week
   - `gmail-kindle.yml`: Newsletter EPUB to Kindle from a Gmail label. The scheduled newsletter path. Its four cron entries (Monday 18:00, Wednesday 12:00, Friday 06:00 and Sunday 00:00 UTC) are exactly 42 hours apart all the way round the week, matching `WINDOW_HOURS`, so the digest windows tile the week without overlap or gaps. Change one and you must change the others; a `concurrency` group keeps a manual dispatch from racing the cron
   - `substack-kindle.yml`: Substack API EPUB to Kindle, **manual dispatch only**. Cloudflare returns 403 for every `*.substack.com` publication from GitHub-hosted runner IPs, which silently dropped 68 of 104 publications. Measured from a runner: no client-side mitigation changes this — not cipher ordering, browser headers, Chrome TLS/HTTP2 impersonation via `curl_cffi`, nor the RSS feed, which is challenged identically. Custom-domain publications (~34 of the list) are served from their own Cloudflare zones and still work, so dispatch remains useful for those. The run writes a per-publication report, prints it to the job summary, and fails when fewer than `MIN_REACHED_FRACTION` of publications were reachable. `SINCE_DAYS` must match the cadence — the pipeline keeps no record of what it already sent, so a wider window re-sends posts
 - `.env`: Credentials (not committed to git)
@@ -240,15 +280,18 @@ uv run tox -e pre-commit
 - `markdown2`: Markdown to HTML conversion for post text
 - `httpx`: Async HTTP client for image downloading
 - `pillow`: Image compression and format conversion for EPUB
+- `google-genai`: Gemini API client for the Bluesky digest
 
 ### Authentication
 - Bluesky: Uses app passwords (not main account password), loaded from `.env` via `python-dotenv`
 - Gmail: Uses app passwords via IMAP (SMTP_USERNAME + GAPPPWD environment variables)
+- Gemini: `GEMINI_API_KEY`, read by `google-genai` itself
 - `fetch_feed_posts()` in `feed.py` handles Bluesky authentication and API calls
 - `GmailService` in `gmail_service.py` handles Gmail IMAP connection
 
 ### Data Flow
 - **Bluesky → EPUB**: `fetch_feed_posts()` → self-thread detection → thread consolidation → repost separation → `map_posts_to_content()` → length filtering → image download/compression → `EpubBuilder.build()`
+- **Bluesky → digest**: `fetch_feed_posts(since=window.start)` → `collect_posts()` → `group_links()` → `select_thread_roots()` → `fetch_threads()` → `build_prompt()` → `GeminiSummarizer.summarize()` → `clean_plan()` → `assemble_digest()` → image download → `DigestEpubBuilder.build()`
 - **Gmail → EPUB**: `GmailService.fetch_emails_by_label()` → `parse_raw_email()` → HTML sanitization (strip styles/scripts/boilerplate/tracking pixels) → image download → CID/URL replacement → `EmailEpubBuilder.build()`
 - Posts saved as parquet files with nested post data (one row per feed item)
 

@@ -1,18 +1,27 @@
-name: Send EPUB to Kindle
+name: Bluesky digest to Kindle
 
+# Weekly. The digest covers the most recently closed week, measured from a
+# fixed Monday 18:00 UTC anchor (see window.py), so a run that starts late
+# still covers exactly Monday 18:00 to Monday 18:00 and no post is sent
+# twice. Keep the cron on a period boundary; re-running before the next
+# Monday rebuilds the same week.
 on:
   schedule:
-    - cron: "0 18 * * 1,4"  # Monday & Thursday at 18:00 UTC (evening CET)
+    - cron: "0 18 * * 1" # Monday 18:00 UTC
   workflow_dispatch:
     inputs:
-      limit:
-        description: "Maximum number of posts to fetch"
-        required: false
-        default: "100"
       since_days:
-        description: "Days of history to include"
+        description: "Backfill a missed run: include the last N days instead"
         required: false
-        default: "7"
+        default: ""
+      limit:
+        description: "Maximum number of timeline posts to fetch"
+        required: false
+        default: "2000"
+
+concurrency:
+  group: bluesky-kindle
+  cancel-in-progress: false
 
 jobs:
   fetch-and-send:
@@ -20,8 +29,11 @@ jobs:
     env:
       BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
       BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
-      LIMIT: ${{ inputs.limit || '1000' }}
-      SINCE_DAYS: ${{ inputs.since_days || '7' }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      # Optional repository variable; the CLI's default model is used if unset.
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      SINCE_DAYS: ${{ inputs.since_days }}
+      LIMIT: ${{ inputs.limit || '2000' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,20 +46,31 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      - name: Fetch Bluesky feed
+      - name: Build Bluesky digest
+        id: export
         run: |
-          uv run python -m unhook.cmd fetch \
-            --limit "$LIMIT" \
-            --since-days "$SINCE_DAYS" \
-            --output "kindle_feed.parquet"
+          # A scheduled run digests its calendar week; a dispatch may pass
+          # since_days to backfill a week a missed run left behind.
+          if [ -n "$SINCE_DAYS" ]; then
+            window_args=(--since-days "$SINCE_DAYS")
+          else
+            window_args=()
+          fi
 
-      - name: Export EPUB
-        run: |
-          uv run python -m unhook.cmd export-epub \
+          uv run python -m unhook.cmd bsky-digest \
+            "${window_args[@]}" \
             --limit "$LIMIT" \
-            --file-prefix kindle
+            --output-dir "exports"
+
+          if ls exports/*.epub 1> /dev/null 2>&1; then
+            du -h exports/*.epub
+            echo "epub_created=true" >> $GITHUB_OUTPUT
+          else
+            echo "epub_created=false" >> $GITHUB_OUTPUT
+          fi
 
       - name: Send EPUB via email
+        if: steps.export.outputs.epub_created == 'true'
         uses: dawidd6/action-send-mail@v5
         with:
           server_address: smtp.gmail.com
@@ -55,8 +78,12 @@ jobs:
           username: ${{ secrets.SMTP_USERNAME }}
           password: ${{ secrets.GAPPPWD }}
           secure: false
-          subject: "Bluesky feed EPUB"
+          subject: "Bluesky weekly digest"
           to: ${{ secrets.AMAZON_KINDLE_ADDRESS }}
           from: "Github actions <${{ secrets.SMTP_USERNAME }}>"
-          body: "Automated EPUB export from integration run."
+          body: "Automated weekly Bluesky digest."
           attachments: "exports/*.epub"
+
+      - name: Log no posts found
+        if: steps.export.outputs.epub_created == 'false'
+        run: echo "No posts found in the window. Skipping send."

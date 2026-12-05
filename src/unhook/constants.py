@@ -1,5 +1,9 @@
 """Shared constants and utilities for the unhook package."""
 
+# The Bluesky digest's model: the cheapest current Gemini Flash model.
+# Override with GEMINI_MODEL or --model; Google renames and retires models often.
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+
 # Bluesky record types
 BSKY_POST_TYPE = "app.bsky.feed.post"
 BSKY_REPOST_TYPE = "app.bsky.feed.repost"

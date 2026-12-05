@@ -8,8 +8,9 @@ Unhook helps you reclaim your attention from social media and newsletters by per
 
 1. **Feed fetching** — Fetch your Bluesky timeline (or author feed) and save posts to parquet files. Self-threads by the same author are detected and consolidated automatically.
 2. **EPUB creation** — Convert fetched posts into an EPUB file, with images compressed and embedded. Posts are filtered by minimum length and sorted by date. Reposts are included separately with a higher length threshold. Quoted posts are inlined.
-3. **Newsletter digests** — Fetch emails from a Gmail label via IMAP and export them as an EPUB, with inline and external images embedded. Newsletter boilerplate and tracking pixels are stripped.
-4. **Kindle delivery** — Scheduled GitHub Actions workflows email EPUB digests to your Kindle address.
+3. **Weekly Bluesky digest** — One call to a cheap Gemini model sorts a week of your timeline into topic clusters with short summaries. Shared links come with who shared them and how they reacted. In-depth conversations (especially on AI, research methods and statistics) and posts about people's own AI/ML/data-science workflows are reprinted in full, and well-liked memes get their own section. Personal posts are left out.
+4. **Newsletter digests** — Fetch emails from a Gmail label via IMAP and export them as an EPUB, with inline and external images embedded. Newsletter boilerplate and tracking pixels are stripped.
+5. **Kindle delivery** — Scheduled GitHub Actions workflows email EPUB digests to your Kindle address.
 
 ## Installation
 
@@ -66,6 +67,20 @@ $ uv run unhook export-epub --file-prefix my-digest    # custom filename prefix
 $ uv run unhook export-epub --output-dir ./out         # custom output directory
 ```
 
+### Weekly Bluesky digest
+
+Needs a Gemini API key (from Google AI Studio) in `GEMINI_API_KEY`, in addition to the Bluesky credentials.
+
+```console
+$ uv run unhook bsky-digest                            # last closed week (Mon 18:00 to Mon 18:00 UTC)
+$ uv run unhook bsky-digest --since-days 3             # backfill: the last 3 days instead
+$ uv run unhook bsky-digest --dry-run                  # write the prompt to exports/, call no model
+$ uv run unhook bsky-digest --report-json run.json     # save the model's choices, to tune the prompt
+$ uv run unhook bsky-digest --model gemini-3.5-flash-lite   # or set GEMINI_MODEL
+```
+
+The digest has a chapter each for topics (with shared links), discussions, AI/ML workflow posts and memes. The model only picks posts by ID and writes the short summaries; every post, conversation, name and link in the book is copied from Bluesky's data.
+
 ### Export Gmail newsletters to EPUB
 
 ```console
@@ -92,12 +107,13 @@ Go to **Settings → Secrets and variables → Actions → New repository secret
 - `AMAZON_KINDLE_ADDRESS`: Your Kindle send-to-Kindle email address
 - `BLUESKY_HANDLE`: Your Bluesky handle (only needed for Bluesky workflows)
 - `BLUESKY_APP_PASSWORD`: Bluesky app password (only needed for Bluesky workflows)
+- `GEMINI_API_KEY`: Gemini API key (only needed for the Bluesky digest). To use a different model than the default, set a `GEMINI_MODEL` repository variable
 
 ### 3) What each workflow does
 
 - **`test.yml`** (push/PR to `main`): Runs tests and pre-commit checks on CI. No secrets required.
 - **`integration.yml`** (manual only): Fetches Bluesky posts and exports an EPUB for smoke testing. Requires `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD`.
-- **`kindle.yml`** (scheduled + manual): On Monday and Thursday at 18:00 UTC, fetches Bluesky posts, builds an EPUB, and emails it to your Kindle. Requires all Bluesky + Gmail/Kindle secrets.
+- **`kindle.yml`** (scheduled + manual): Every Monday at 18:00 UTC, builds the weekly Bluesky digest for the week just ended and emails it to your Kindle. Requires all Bluesky + Gmail/Kindle secrets and `GEMINI_API_KEY`.
 - **`substack-kindle.yml`** (scheduled + manual): Daily at 18:00 UTC, fetches recent posts from the Substack publications listed in the `SUBSTACK_PUBLICATIONS` repository variable, builds an EPUB, and emails it to your Kindle. Requires `SMTP_USERNAME`, `GAPPPWD`, `AMAZON_KINDLE_ADDRESS`; set the optional `SUBSTACK_SID` secret to include subscriber-only posts you have access to.
 
 Both `kindle.yml` and `substack-kindle.yml` also support manual runs via **Run workflow** with custom inputs (for example `since_days` or `publications`).

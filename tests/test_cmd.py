@@ -476,3 +476,168 @@ class TestListSubscriptions:
             runner.invoke(app, ["list-subscriptions"])
 
         assert mock_list.await_args.kwargs["sid"] == "env-cookie"
+
+
+@pytest.fixture
+def digest_result(tmp_path):
+    """A finished digest run, as export_bsky_digest returns it."""
+    from unhook.digest_service import DigestResult
+    from unhook.window import Window
+
+    window = Window(
+        start=datetime(2026, 11, 23, 18, tzinfo=UTC),
+        end=datetime(2026, 11, 30, 18, tzinfo=UTC),
+    )
+    return DigestResult(window=window, output_path=tmp_path / "digest.epub")
+
+
+@pytest.fixture
+def no_dotenv(monkeypatch):
+    """Keep a developer's .env out of the CLI tests."""
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+
+
+def test_bsky_digest_requires_api_key(runner: CliRunner, no_dotenv):
+    """Without GEMINI_API_KEY it stops before fetching anything."""
+    with patch("unhook.digest_service.export_bsky_digest") as export:
+        result = runner.invoke(app, ["bsky-digest"])
+
+    assert result.exit_code == 1
+    assert "GEMINI_API_KEY" in result.output
+    export.assert_not_called()
+
+
+def test_bsky_digest_runs_weekly_window_with_model(
+    runner: CliRunner, no_dotenv, monkeypatch, digest_result, tmp_path
+):
+    """It digests the last closed week with the configured model."""
+    monkeypatch.setenv("GEMINI_API_KEY", "key")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-custom")
+    report = tmp_path / "reports" / "run.json"
+
+    with (
+        patch("unhook.digest_llm.GeminiSummarizer") as summarizer_class,
+        patch(
+            "unhook.digest_service.export_bsky_digest",
+            new=AsyncMock(return_value=digest_result),
+        ) as export,
+    ):
+        result = runner.invoke(
+            app,
+            ["bsky-digest", "--limit", "300", "--report-json", str(report)],
+        )
+
+    assert result.exit_code == 0, result.output
+    summarizer_class.assert_called_once_with(model="gemini-custom")
+    kwargs = export.call_args.kwargs
+    assert kwargs["summarizer"] is summarizer_class.return_value
+    assert kwargs["limit"] == 300
+    assert kwargs["window"].hours == 168
+    assert kwargs["window"].end.strftime("%a %H:%M") == "Mon 18:00"
+    assert "(168h)" in result.output
+    assert f"Saved EPUB to {digest_result.output_path}" in result.output
+    assert json.loads(report.read_text())["window"]["start"].startswith("2026-11-23")
+
+
+def test_bsky_digest_default_model(
+    runner: CliRunner, no_dotenv, monkeypatch, digest_result
+):
+    """An unset or empty GEMINI_MODEL falls back to the default model."""
+    from unhook.digest_llm import DEFAULT_MODEL
+
+    monkeypatch.setenv("GEMINI_API_KEY", "key")
+    monkeypatch.setenv("GEMINI_MODEL", "")
+
+    with (
+        patch("unhook.digest_llm.GeminiSummarizer") as summarizer_class,
+        patch(
+            "unhook.digest_service.export_bsky_digest",
+            new=AsyncMock(return_value=digest_result),
+        ),
+    ):
+        result = runner.invoke(app, ["bsky-digest"])
+
+    assert result.exit_code == 0, result.output
+    summarizer_class.assert_called_once_with(model=DEFAULT_MODEL)
+
+
+def test_bsky_digest_dry_run_needs_no_key(runner: CliRunner, no_dotenv, digest_result):
+    """A dry run writes the prompt and never builds a summarizer."""
+    digest_result.output_path = None
+    digest_result.prompt_path = Path("exports/bluesky-digest-prompt.txt")
+
+    with (
+        patch("unhook.digest_llm.GeminiSummarizer") as summarizer_class,
+        patch(
+            "unhook.digest_service.export_bsky_digest",
+            new=AsyncMock(return_value=digest_result),
+        ) as export,
+    ):
+        result = runner.invoke(app, ["bsky-digest", "--dry-run", "--since-days", "3"])
+
+    assert result.exit_code == 0, result.output
+    summarizer_class.assert_not_called()
+    assert export.call_args.kwargs["summarizer"] is None
+    assert "Backfill window" in result.output
+    assert "Dry run: wrote prompt to" in result.output
+
+
+def test_bsky_digest_empty_week(runner: CliRunner, no_dotenv, digest_result):
+    """An empty week exits cleanly without an EPUB."""
+    digest_result.output_path = None
+
+    with patch(
+        "unhook.digest_service.export_bsky_digest",
+        new=AsyncMock(return_value=digest_result),
+    ):
+        result = runner.invoke(app, ["bsky-digest", "--dry-run"])
+
+    assert result.exit_code == 0
+    assert "No posts found in the window" in result.output
+
+
+def test_bsky_digest_model_error(runner: CliRunner, no_dotenv, monkeypatch):
+    """A model failure is reported and fails the run."""
+    from unhook.digest_llm import DigestModelError
+
+    monkeypatch.setenv("GEMINI_API_KEY", "key")
+
+    with (
+        patch("unhook.digest_llm.GeminiSummarizer"),
+        patch(
+            "unhook.digest_service.export_bsky_digest",
+            new=AsyncMock(side_effect=DigestModelError("returned no text")),
+        ),
+    ):
+        result = runner.invoke(app, ["bsky-digest"])
+
+    assert result.exit_code == 1
+    assert "Error: returned no text" in result.output
+
+
+def test_bsky_digest_reads_model_from_dotenv(
+    runner: CliRunner, no_dotenv, monkeypatch, digest_result
+):
+    """A GEMINI_MODEL that only .env sets is still used."""
+
+    def load_dotenv(*args, **kwargs):
+        monkeypatch.setenv("GEMINI_API_KEY", "key")
+        monkeypatch.setenv("GEMINI_MODEL", "gemini-from-dotenv")
+        return True
+
+    monkeypatch.setattr("dotenv.load_dotenv", load_dotenv)
+
+    with (
+        patch("unhook.digest_llm.GeminiSummarizer") as summarizer_class,
+        patch(
+            "unhook.digest_service.export_bsky_digest",
+            new=AsyncMock(return_value=digest_result),
+        ),
+    ):
+        result = runner.invoke(app, ["bsky-digest"])
+
+    assert result.exit_code == 0, result.output
+    summarizer_class.assert_called_once_with(model="gemini-from-dotenv")

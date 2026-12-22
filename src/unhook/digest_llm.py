@@ -71,9 +71,10 @@ full.
 themselves work with AI, ML or data tools (their setup, coding agents, \
 prompts, analysis pipelines, lessons learned). These are reprinted in full.
 
-5. News: newspaper and magazine articles worth a mention, including every \
-link marked "Kind: news". Each gets a single line, so keep to the notable \
-ones.
+5. News: newspaper and magazine articles worth a mention, most notable \
+first. A link marked "Kind: news" goes here rather than in a topic, but \
+the reader cares little for news: pick only the few that matter for AI or \
+research. Each gets a single line.
 
 For every link you pick, write its reaction: what the people who shared it \
 think of it, in at most one sentence, naming them by display name. For \

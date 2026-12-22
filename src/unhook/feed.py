@@ -157,11 +157,35 @@ def parse_timestamp(iso_string: str) -> datetime:
     return datetime.fromisoformat(iso_string.replace("Z", "+00:00"))
 
 
+def create_client() -> Client:
+    """Log in to Bluesky with the app password from the environment.
+
+    Raises:
+        ValueError: If required environment variables are missing
+    """
+    load_dotenv()
+
+    handle = os.getenv("BLUESKY_HANDLE")
+    password = os.getenv("BLUESKY_APP_PASSWORD")
+
+    if not handle or not password:
+        raise ValueError(
+            "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD must be set in .env file"
+        )
+
+    client = Client()
+    client.login(handle, password)
+    return client
+
+
 def fetch_feed_posts(
     limit: int = 100,
     since_days: int | None = 7,
     current_date: date | None = None,
     feed: str = "timeline",
+    since: datetime | None = None,
+    client: Client | None = None,
+    until: datetime | None = None,
 ) -> list[dict]:
     """
     Fetch the most recent posts from the authenticated user's Bluesky timeline.
@@ -174,6 +198,12 @@ def fetch_feed_posts(
                      If None, uses today's date.
         feed: Which feed to request ("timeline" for home feed, "author" for only your
             posts).
+        since: Exact cutoff; overrides ``since_days``, which only counts whole
+            calendar days.
+        client: An already logged-in client to reuse (default: log in anew).
+        until: Skip posts created at or after this moment. They are paged
+            past without counting towards ``limit``, so that a digest of a
+            closed window isn't crowded out by posts that came after it.
 
     Returns:
         List of post dictionaries from the timeline
@@ -182,19 +212,10 @@ def fetch_feed_posts(
         ValueError: If required environment variables are missing
         Exception: If authentication or API request fails
     """
-    # Load environment variables
-    load_dotenv()
-
-    handle = os.getenv("BLUESKY_HANDLE")
-    password = os.getenv("BLUESKY_APP_PASSWORD")
-
-    if not handle or not password:
-        raise ValueError(
-            "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD must be set in .env file"
-        )
-
     # Calculate cutoff date if filtering is enabled
-    if since_days is not None:
+    if since is not None:
+        cutoff = since
+    elif since_days is not None:
         reference_date = current_date if current_date is not None else date.today()
         # Convert date to datetime at start of day in UTC
         reference_datetime = datetime.combine(
@@ -207,9 +228,9 @@ def fetch_feed_posts(
     if feed not in {"author", "timeline"}:
         raise ValueError('feed must be "author" or "timeline"')
 
-    # Initialize client and authenticate
-    client = Client()
-    client.login(handle, password)
+    if client is None:
+        client = create_client()
+    handle = os.getenv("BLUESKY_HANDLE")
 
     all_posts: list[dict] = []
     cursor = None
@@ -232,16 +253,19 @@ def fetch_feed_posts(
             post_dict = item.model_dump()
 
             # Check if post is within date range
-            if cutoff is not None:
+            created_at = None
+            if cutoff is not None or until is not None:
                 created_at_str = (
                     post_dict.get("post", {}).get("record", {}).get("created_at")
                 )
                 if created_at_str:
                     created_at = parse_timestamp(created_at_str)
-                    if created_at < cutoff:
-                        continue
+            if cutoff is not None and created_at is not None and created_at < cutoff:
+                continue
 
             page_has_recent = True
+            if until is not None and created_at is not None and created_at >= until:
+                continue
             all_posts.append(post_dict)
 
             if len(all_posts) >= limit:

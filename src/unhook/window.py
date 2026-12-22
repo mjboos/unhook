@@ -33,6 +33,9 @@ DEFAULT_ANCHOR = datetime(2024, 1, 1, 18, 0, tzinfo=UTC)
 # neither repeated nor skipped a newsletter.
 DEFAULT_WINDOW_HOURS = 42.0
 
+# The Bluesky digest is weekly; from the same anchor it closes Monday 18:00.
+WEEK_HOURS = 168.0
+
 
 @dataclass(frozen=True)
 class Window:
@@ -100,6 +103,7 @@ def trailing_window(now: datetime, days: float) -> Window:
 __all__ = [
     "DEFAULT_ANCHOR",
     "DEFAULT_WINDOW_HOURS",
+    "WEEK_HOURS",
     "Window",
     "digest_window",
     "trailing_window",

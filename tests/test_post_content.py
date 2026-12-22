@@ -153,7 +153,10 @@ def test_map_posts_to_content_replaces_short_links_with_facets():
     mapped = map_posts_to_content(posts)
 
     assert len(mapped) == 1
-    assert mapped[0].body == "Read more at [link1](https://example.com/full) and enjoy."
+    assert (
+        mapped[0].body
+        == "Read more at [https://t.co/abc](https://example.com/full) and enjoy."
+    )
 
 
 def test_map_posts_to_content_handles_numpy_image_arrays():
@@ -187,7 +190,7 @@ def test_map_posts_to_content_handles_numpy_image_arrays():
     ]
 
 
-def test_map_posts_to_content_numbers_multiple_links():
+def test_map_posts_to_content_keeps_text_of_multiple_links():
     """It numbers multiple links in order of appearance."""
 
     now_str = datetime.now(UTC).isoformat().replace("+00:00", "Z")
@@ -237,8 +240,8 @@ def test_map_posts_to_content_numbers_multiple_links():
     mapped = map_posts_to_content(posts)
 
     assert (
-        mapped[0].body == "Check [link1](https://example.com/first) then "
-        "[link2](https://example.com/second)."
+        mapped[0].body == "Check [https://t.co/first](https://example.com/first) then "
+        "[https://t.co/second](https://example.com/second)."
     )
 
 
@@ -285,7 +288,10 @@ def test_map_posts_to_content_handles_numpy_facets():
 
     mapped = map_posts_to_content(posts)
 
-    assert mapped[0].body == "Visit [link1](https://example.com/full) for more."
+    assert (
+        mapped[0].body
+        == "Visit [https://t.co/example](https://example.com/full) for more."
+    )
 
 
 # Tests for _apply_link_facets edge cases
@@ -395,7 +401,36 @@ class TestApplyLinkFacets:
             }
         ]
         result = _apply_link_facets(text, facets)
-        assert "[link1](http://link.com)" in result
+        assert result == "Check [🔗](http://link.com) out"
+
+    @staticmethod
+    def _facet(start: int, end: int, uri: str) -> dict:
+        return {
+            "index": {"byteStart": start, "byteEnd": end},
+            "features": [{"$type": "app.bsky.richtext.facet#link", "uri": uri}],
+        }
+
+    def test_keeps_words_a_link_covers(self):
+        """A linked word or domain stays readable in the sentence."""
+        text = "drop a six-line security.lens.md into a folder"
+        facets = [self._facet(16, 32, "https://security.lens.md")]
+        assert _apply_link_facets(text, facets) == (
+            "drop a six-line [security.lens.md](https://security.lens.md) into a folder"
+        )
+
+    def test_numbers_links_with_no_visible_text(self):
+        """A range of whitespace has nothing to show, so it gets a number."""
+        text = "see   here"
+        facets = [self._facet(3, 6, "https://a.example")]
+        assert _apply_link_facets(text, facets) == "see[link1](https://a.example)here"
+
+    def test_escapes_brackets_in_link_text(self):
+        """Brackets in the linked text can't end the markdown label early."""
+        text = "[paper] out"
+        facets = [self._facet(0, 7, "https://p.example")]
+        assert _apply_link_facets(text, facets) == (
+            "[\\[paper\\]](https://p.example) out"
+        )
 
 
 # Tests for _extract_image_urls edge cases

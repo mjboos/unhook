@@ -10,16 +10,27 @@ from pathlib import Path
 import pandas as pd
 import typer
 
+from unhook.digest_collect import (
+    DEFAULT_LIMIT,
+    DEFAULT_MAX_THREADS,
+    DEFAULT_MIN_REPLIES,
+)
 from unhook.epub_service import export_recent_posts_to_epub
 from unhook.feed import fetch_feed_posts
 from unhook.window import (
     DEFAULT_ANCHOR,
     DEFAULT_WINDOW_HOURS,
+    WEEK_HOURS,
+    Window,
     digest_window,
     trailing_window,
 )
 
-app = typer.Typer()
+# No local variables in tracebacks: they land in public Actions logs, and
+# would print timeline posts or credentials there.
+app = typer.Typer(pretty_exceptions_show_locals=False)
+
+INSTANT_FORMATS = ["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"]
 
 
 @app.command()
@@ -99,6 +110,117 @@ def export_epub(
     typer.echo(f"Saved EPUB to {output_path}")
 
 
+def _as_utc(moment: datetime) -> datetime:
+    """Read a CLI timestamp as UTC, whether or not it carries an offset."""
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC)
+
+
+def _resolve_window(
+    since_days: float | None,
+    window_hours: float,
+    anchor: datetime | None,
+    as_of: datetime | None = None,
+) -> Window:
+    """The period to digest: a closed calendar period, or a trailing backfill."""
+    now = datetime.now(UTC)
+    if since_days is not None:
+        if as_of is not None:
+            raise typer.BadParameter("--since-days and --as-of exclude each other")
+        window = trailing_window(now, since_days)
+        typer.echo(f"Backfill window: {window.start:%Y-%m-%d %H:%M} -> now")
+        return window
+
+    moment = _as_utc(as_of) if as_of else now
+    if moment > now:
+        # Its period may still be open, and would be exported as if complete.
+        raise typer.BadParameter("--as-of must not be in the future")
+    window = digest_window(
+        moment,
+        window_hours=window_hours,
+        anchor=_as_utc(anchor) if anchor else DEFAULT_ANCHOR,
+    )
+    typer.echo(
+        f"Digest window: {window.start:%a %Y-%m-%d %H:%M} -> "
+        f"{window.end:%a %Y-%m-%d %H:%M} UTC ({window.hours:g}h)"
+    )
+    return window
+
+
+@app.command()
+def bsky_export(
+    output: Path = typer.Option(
+        None,
+        help="JSON file to write (default: exports/bluesky-week-<end date>.json)",
+    ),
+    window_hours: float = typer.Option(
+        WEEK_HOURS,
+        help=(
+            "Length of each period in hours, measured from a fixed anchor so "
+            "consecutive runs tile exactly. 168 is weekly"
+        ),
+    ),
+    anchor: datetime = typer.Option(
+        None,
+        formats=INSTANT_FORMATS,
+        help="Any instant sitting on a period boundary (default: Mon 18:00 UTC)",
+    ),
+    as_of: datetime = typer.Option(
+        None,
+        formats=INSTANT_FORMATS,
+        help=(
+            "Export the period that had last closed at this moment (UTC unless "
+            "it has an offset), to backfill exactly the window of a missed run"
+        ),
+    ),
+    since_days: float = typer.Option(
+        None,
+        help="Ignore the schedule and export the last N days instead",
+    ),
+    limit: int = typer.Option(
+        DEFAULT_LIMIT, help="Maximum number of timeline posts to fetch"
+    ),
+    min_replies: int = typer.Option(
+        DEFAULT_MIN_REPLIES,
+        help="Replies a post needs before its conversation is fetched in full",
+    ),
+    max_threads: int = typer.Option(
+        DEFAULT_MAX_THREADS, help="Maximum number of conversations to fetch in full"
+    ),
+) -> None:
+    """Export a week of your Bluesky timeline as JSON, for an agent to read.
+
+    Writes every post with its full text and URL, the links people shared,
+    grouped by URL with everyone who shared each, and busy conversations in
+    full. Nothing is summarised and no model is called.
+
+    Requires BLUESKY_HANDLE and BLUESKY_APP_PASSWORD.
+    """
+    from dotenv import load_dotenv
+
+    from unhook.bsky_export import export_bsky_week
+
+    load_dotenv()
+    window = _resolve_window(since_days, window_hours, anchor, as_of)
+    output = output or Path("exports") / f"bluesky-week-{window.end:%Y-%m-%d}.json"
+
+    result = export_bsky_week(
+        output,
+        window,
+        limit=limit,
+        min_replies=min_replies,
+        max_threads=max_threads,
+    )
+    for line in result.summary_lines():
+        typer.echo(line)
+
+    if result.output_path:
+        typer.echo(f"Wrote {result.output_path}")
+    else:
+        typer.echo("No posts found in the window. Skipping.", err=True)
+
+
 @app.command()
 def gmail_to_kindle(
     output_dir: Path = typer.Option(Path("exports"), help="Directory to save EPUBs"),
@@ -112,7 +234,7 @@ def gmail_to_kindle(
     ),
     anchor: datetime = typer.Option(
         None,
-        formats=["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"],
+        formats=INSTANT_FORMATS,
         help="Any instant sitting on a period boundary (default: Mon 18:00 UTC)",
     ),
     since_days: float = typer.Option(
@@ -128,13 +250,16 @@ def gmail_to_kindle(
     ),
     gmail_address: str = typer.Option(
         None,
-        envvar="SMTP_USERNAME",
-        help="Gmail address (or set SMTP_USERNAME env var)",
+        envvar="NEWSLETTER_IMAP_USERNAME",
+        help=(
+            "Address of the newsletter mailbox (or set NEWSLETTER_IMAP_USERNAME). "
+            "Use a dedicated account, not your primary one"
+        ),
     ),
     gmail_app_password: str = typer.Option(
         None,
-        envvar="GAPPPWD",
-        help="Gmail app password (or set GAPPPWD env var)",
+        envvar="NEWSLETTER_IMAP_APP_PASSWORD",
+        help="Its app password (or set NEWSLETTER_IMAP_APP_PASSWORD)",
     ),
 ) -> None:
     """Fetch emails from Gmail by label and export as EPUB.
@@ -146,22 +271,23 @@ def gmail_to_kindle(
     scheduled run starts late.
 
     Requires Gmail IMAP access with an app password.
-    Set SMTP_USERNAME and GAPPPWD environment variables,
-    or pass them as options.
+    Set NEWSLETTER_IMAP_USERNAME and NEWSLETTER_IMAP_APP_PASSWORD, or pass
+    them as options. An app password opens the whole mailbox, so use an
+    account that holds nothing but newsletters.
     """
     from unhook.gmail_epub_service import export_gmail_to_epub
-    from unhook.gmail_service import GmailConfig
+    from unhook.gmail_service import GmailConfig, LabelNotFoundError
 
     # Validate required credentials
     if not gmail_address:
         typer.echo(
-            "Error: Gmail address required. Set SMTP_USERNAME env var",
+            "Error: Gmail address required. Set NEWSLETTER_IMAP_USERNAME env var",
             err=True,
         )
         raise typer.Exit(1)
     if not gmail_app_password:
         typer.echo(
-            "Error: App password required. Set GAPPPWD env var",
+            "Error: App password required. Set NEWSLETTER_IMAP_APP_PASSWORD env var",
             err=True,
         )
         raise typer.Exit(1)
@@ -172,29 +298,20 @@ def gmail_to_kindle(
         label=label,
     )
 
-    now = datetime.now(UTC)
-    if since_days is not None:
-        window = trailing_window(now, since_days)
-        typer.echo(f"Backfill window: {window.start:%Y-%m-%d %H:%M} -> now")
-    else:
-        window = digest_window(
-            now,
-            window_hours=window_hours,
-            anchor=anchor.astimezone(UTC) if anchor else DEFAULT_ANCHOR,
-        )
-        typer.echo(
-            f"Digest window: {window.start:%a %Y-%m-%d %H:%M} -> "
-            f"{window.end:%a %Y-%m-%d %H:%M} UTC ({window.hours:g}h)"
-        )
+    window = _resolve_window(since_days, window_hours, anchor)
 
-    output_path = asyncio.run(
-        export_gmail_to_epub(
-            config=config,
-            output_dir=output_dir,
-            window=window,
-            file_prefix=file_prefix,
+    try:
+        output_path = asyncio.run(
+            export_gmail_to_epub(
+                config=config,
+                output_dir=output_dir,
+                window=window,
+                file_prefix=file_prefix,
+            )
         )
-    )
+    except LabelNotFoundError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from exc
 
     if output_path:
         typer.echo(f"Saved EPUB to {output_path}")

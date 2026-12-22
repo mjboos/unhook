@@ -16,33 +16,45 @@ on:
         required: false
         default: "integration_feed.parquet"
 
+permissions:
+  contents: read
+
 jobs:
   fetch-feed:
     runs-on: ubuntu-latest
     env:
-      BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
-      BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+      LIMIT: ${{ inputs.limit }}
+      SINCE_DAYS: ${{ inputs.since_days }}
+      OUTPUT: ${{ inputs.output }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --locked --no-dev
 
       - name: Fetch Bluesky feed
+        env:
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
         run: |
-          uv run python -m unhook.cmd fetch \
-            --limit "${{ github.event.inputs.limit }}" \
-            --since-days "${{ github.event.inputs.since_days }}" \
-            --output "${{ github.event.inputs.output }}"
+          uv run --no-sync python -m unhook.cmd fetch \
+            --limit "$LIMIT" \
+            --since-days "$SINCE_DAYS" \
+            --output "$OUTPUT"
 
       - name: Export EPUB
+        env:
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
         run: |
-          uv run python -m unhook.cmd export-epub \
-            --limit "${{ github.event.inputs.limit }}" \
+          uv run --no-sync python -m unhook.cmd export-epub \
+            --limit "$LIMIT" \
             --file-prefix integration

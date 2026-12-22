@@ -22,6 +22,14 @@ GMAIL_IMAP_HOST = "imap.gmail.com"
 GMAIL_IMAP_PORT = 993
 
 
+class LabelNotFoundError(RuntimeError):
+    """The mailbox has no such label.
+
+    An error rather than an empty result: a label that was never created, or
+    was renamed, would otherwise look like a quiet week forever.
+    """
+
+
 @dataclass
 class GmailConfig:
     """Configuration for Gmail IMAP connection."""
@@ -87,6 +95,9 @@ class GmailService:
 
         Returns:
             List of RawEmail objects, oldest IMAP id first.
+
+        Raises:
+            LabelNotFoundError: If the mailbox has no such label.
         """
         if not self._connection:
             msg = "Not connected to Gmail. Call connect() first."
@@ -96,8 +107,8 @@ class GmailService:
         label_path = self._format_label_path(self.config.label)
         status, _ = self._connection.select(label_path, readonly=True)
         if status != "OK":
-            logger.warning("Could not select label %s", self.config.label)
-            return []
+            msg = f"The mailbox has no label '{self.config.label}'"
+            raise LabelNotFoundError(msg)
 
         # SINCE is date-granular and inclusive, so floor to the start's
         # date: it can only ever return a superset of the window.
@@ -277,4 +288,4 @@ class GmailService:
             return datetime.now(UTC)
 
 
-__all__ = ["GmailConfig", "GmailService", "RawEmail"]
+__all__ = ["GmailConfig", "GmailService", "LabelNotFoundError", "RawEmail"]

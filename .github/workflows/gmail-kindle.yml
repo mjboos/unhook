@@ -28,30 +28,36 @@ concurrency:
   group: gmail-kindle
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   fetch-and-send:
     runs-on: ubuntu-latest
     env:
-      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
-      GAPPPWD: ${{ secrets.GAPPPWD }}
       SINCE_DAYS: ${{ inputs.since_days }}
       LABEL: ${{ inputs.label || 'newsletters' }}
       # A quarter of a week. Must match the spacing of the cron entries above.
       WINDOW_HOURS: "42"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --locked --no-dev
 
       - name: Fetch Gmail and export EPUB
         id: export
+        env:
+          NEWSLETTER_IMAP_USERNAME: ${{ secrets.NEWSLETTER_IMAP_USERNAME }}
+          NEWSLETTER_IMAP_APP_PASSWORD: ${{ secrets.NEWSLETTER_IMAP_APP_PASSWORD }}
         run: |
           # A scheduled run uses its calendar period; a dispatch may pass
           # since_days to backfill a window a missed run left behind.
@@ -61,7 +67,7 @@ jobs:
             window_args=(--window-hours "$WINDOW_HOURS")
           fi
 
-          uv run python -m unhook.cmd gmail-to-kindle \
+          uv run --no-sync python -m unhook.cmd gmail-to-kindle \
             "${window_args[@]}" \
             --label "$LABEL" \
             --output-dir "exports" \
@@ -112,16 +118,16 @@ jobs:
 
       - name: Send EPUB via email
         if: steps.export.outputs.epub_created == 'true'
-        uses: dawidd6/action-send-mail@v5
+        uses: dawidd6/action-send-mail@7ac0fb1e367721ffc3985c672ba2e7659379bc00 # v5
         with:
-          server_address: smtp.gmail.com
-          server_port: 587
-          username: ${{ secrets.SMTP_USERNAME }}
-          password: ${{ secrets.GAPPPWD }}
-          secure: false
+          server_address: ${{ vars.OUTBOUND_SMTP_HOST || 'smtp.gmail.com' }}
+          server_port: 465
+          secure: true
+          username: ${{ secrets.OUTBOUND_SMTP_USERNAME }}
+          password: ${{ secrets.OUTBOUND_SMTP_PASSWORD }}
           subject: "Newsletter digest"
           to: ${{ secrets.AMAZON_KINDLE_ADDRESS }}
-          from: "Github actions <${{ secrets.SMTP_USERNAME }}>"
+          from: "Github actions <${{ secrets.OUTBOUND_FROM }}>"
           body: "Automated newsletter EPUB export."
           attachments: "exports/*.epub"
 

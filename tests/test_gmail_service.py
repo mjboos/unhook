@@ -9,7 +9,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from unhook.gmail_service import GmailConfig, GmailService, RawEmail
+from unhook.gmail_service import (
+    GmailConfig,
+    GmailService,
+    LabelNotFoundError,
+    RawEmail,
+)
 from unhook.window import Window
 
 
@@ -112,17 +117,16 @@ class TestGmailService:
             call_args = mock_conn.select.call_args[0]
             assert "newsletters-kindle" in call_args[0]
 
-    def test_fetch_emails_returns_empty_when_label_not_found(self, gmail_config):
-        """It returns empty list when label selection fails."""
+    def test_fetch_emails_raises_when_label_not_found(self, gmail_config):
+        """A missing label is an error, not an empty digest."""
         with patch("unhook.gmail_service.imaplib.IMAP4_SSL") as mock_imap:
             mock_conn = MagicMock()
             mock_conn.select.return_value = ("NO", [b"Label not found"])
             mock_imap.return_value = mock_conn
 
             with GmailService(gmail_config) as service:
-                result = service.fetch_emails_by_label(TEST_WINDOW)
-
-            assert result == []
+                with pytest.raises(LabelNotFoundError, match="newsletters-kindle"):
+                    service.fetch_emails_by_label(TEST_WINDOW)
 
     def test_fetch_emails_returns_empty_when_no_messages(self, gmail_config):
         """It returns empty list when no messages match."""

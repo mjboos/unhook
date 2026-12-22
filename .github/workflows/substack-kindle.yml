@@ -26,12 +26,14 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 jobs:
   fetch-and-send:
     runs-on: ubuntu-latest
     env:
       SUBSTACK_PUBLICATIONS: ${{ inputs.publications || vars.SUBSTACK_PUBLICATIONS }}
-      SUBSTACK_SID: ${{ secrets.SUBSTACK_SID }}
       # The window must match the schedule: the pipeline keeps no record of
       # what it already sent, so a window wider than the gap between runs
       # re-sends the same posts in consecutive digests.
@@ -53,23 +55,27 @@ jobs:
 
       - name: Checkout
         if: steps.config.outputs.configured == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
         if: steps.config.outputs.configured == 'true'
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.12"
 
       - name: Install dependencies
         if: steps.config.outputs.configured == 'true'
-        run: uv sync
+        run: uv sync --locked --no-dev
 
       - name: Fetch Substack posts and export EPUB
         if: steps.config.outputs.configured == 'true'
         id: export
+        env:
+          SUBSTACK_SID: ${{ secrets.SUBSTACK_SID }}
         run: |
-          uv run python -m unhook.cmd substack-to-kindle \
+          uv run --no-sync python -m unhook.cmd substack-to-kindle \
             --since-days "$SINCE_DAYS" \
             --output-dir "exports" \
             --file-prefix "substack" \
@@ -118,16 +124,16 @@ jobs:
 
       - name: Send EPUB via email
         if: steps.export.outputs.epub_created == 'true' && !inputs.dry_run
-        uses: dawidd6/action-send-mail@v5
+        uses: dawidd6/action-send-mail@7ac0fb1e367721ffc3985c672ba2e7659379bc00 # v5
         with:
-          server_address: smtp.gmail.com
-          server_port: 587
-          username: ${{ secrets.SMTP_USERNAME }}
-          password: ${{ secrets.GAPPPWD }}
-          secure: false
+          server_address: ${{ vars.OUTBOUND_SMTP_HOST || 'smtp.gmail.com' }}
+          server_port: 465
+          secure: true
+          username: ${{ secrets.OUTBOUND_SMTP_USERNAME }}
+          password: ${{ secrets.OUTBOUND_SMTP_PASSWORD }}
           subject: "Substack digest"
           to: ${{ secrets.AMAZON_KINDLE_ADDRESS }}
-          from: "Github actions <${{ secrets.SMTP_USERNAME }}>"
+          from: "Github actions <${{ secrets.OUTBOUND_FROM }}>"
           body: "Automated Substack EPUB export."
           attachments: "exports/*.epub"
 

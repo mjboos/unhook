@@ -1,0 +1,125 @@
+name: Email check
+
+# Tries the mail credentials without sending anything private: reads the
+# newsletter label, then sends a made-up JSON file to EXPORT_RECIPIENT and a
+# made-up EPUB to the Kindle.
+#
+# It also runs when this file changes on any branch but main, because "Run
+# workflow" only offers files that are already on main. That way the
+# credentials can be tried before the workflows that need them are merged:
+# add the secrets, then use "Re-run jobs" on the branch's run.
+on:
+  push:
+    branches-ignore:
+      - main
+    paths:
+      - .github/workflows/email-check.yml
+  workflow_dispatch:
+
+concurrency:
+  group: email-check
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check that the secrets exist
+        env:
+          NEWSLETTER_IMAP_USERNAME: ${{ secrets.NEWSLETTER_IMAP_USERNAME != '' }}
+          NEWSLETTER_IMAP_APP_PASSWORD: ${{ secrets.NEWSLETTER_IMAP_APP_PASSWORD != '' }}
+          OUTBOUND_SMTP_USERNAME: ${{ secrets.OUTBOUND_SMTP_USERNAME != '' }}
+          OUTBOUND_SMTP_PASSWORD: ${{ secrets.OUTBOUND_SMTP_PASSWORD != '' }}
+          OUTBOUND_FROM: ${{ secrets.OUTBOUND_FROM != '' }}
+          EXPORT_RECIPIENT: ${{ secrets.EXPORT_RECIPIENT != '' }}
+          AMAZON_KINDLE_ADDRESS: ${{ secrets.AMAZON_KINDLE_ADDRESS != '' }}
+        run: |
+          missing=()
+          for name in NEWSLETTER_IMAP_USERNAME NEWSLETTER_IMAP_APP_PASSWORD \
+            OUTBOUND_SMTP_USERNAME OUTBOUND_SMTP_PASSWORD OUTBOUND_FROM \
+            EXPORT_RECIPIENT AMAZON_KINDLE_ADDRESS; do
+            [ "${!name}" = "true" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Secrets not set yet: ${missing[*]}. See docs/email_setup.md."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --locked --no-dev
+
+      # The real fetch, over the last week. Fails if the login or the label is
+      # wrong. The EPUB it builds stays on the runner.
+      - name: Read the newsletter label
+        env:
+          NEWSLETTER_IMAP_USERNAME: ${{ secrets.NEWSLETTER_IMAP_USERNAME }}
+          NEWSLETTER_IMAP_APP_PASSWORD: ${{ secrets.NEWSLETTER_IMAP_APP_PASSWORD }}
+        run: |
+          uv run --no-sync python -m unhook.cmd gmail-to-kindle \
+            --since-days 7 --label newsletters --output-dir received
+          if ! ls received/*.epub > /dev/null 2>&1; then
+            echo "::warning::The label exists, but holds no newsletter from the last 7 days."
+          fi
+
+      - name: Make up attachments
+        run: |
+          mkdir -p check
+          echo '{"test": true, "note": "Made-up file from the email check. Not an export."}' > check/email-check.json
+          uv run --no-sync python - <<'PY'
+          from ebooklib import epub
+
+          book = epub.EpubBook()
+          book.set_identifier("unhook-email-check")
+          book.set_title("Unhook email check")
+          book.set_language("en")
+          page = epub.EpubHtml(title="Email check", file_name="check.xhtml")
+          page.content = "<h1>Email check</h1><p>Kindle delivery works.</p>"
+          book.add_item(page)
+          book.toc = [page]
+          book.spine = ["nav", page]
+          book.add_item(epub.EpubNcx())
+          book.add_item(epub.EpubNav())
+          epub.write_epub("check/email-check.epub", book)
+          PY
+
+      # Same subject prefix as the export, so it also tries the mail filter.
+      - name: Send the JSON to the export recipient
+        uses: dawidd6/action-send-mail@7ac0fb1e367721ffc3985c672ba2e7659379bc00 # v5
+        with:
+          server_address: ${{ vars.OUTBOUND_SMTP_HOST || 'smtp.gmail.com' }}
+          server_port: 465
+          secure: true
+          username: ${{ secrets.OUTBOUND_SMTP_USERNAME }}
+          password: ${{ secrets.OUTBOUND_SMTP_PASSWORD }}
+          from: "Github actions <${{ secrets.OUTBOUND_FROM }}>"
+          to: ${{ secrets.EXPORT_RECIPIENT }}
+          subject: "Bluesky raw export TEST"
+          body: "Made-up attachment from the email check."
+          attachments: check/email-check.json
+
+      - name: Send the EPUB to the Kindle
+        uses: dawidd6/action-send-mail@7ac0fb1e367721ffc3985c672ba2e7659379bc00 # v5
+        with:
+          server_address: ${{ vars.OUTBOUND_SMTP_HOST || 'smtp.gmail.com' }}
+          server_port: 465
+          secure: true
+          username: ${{ secrets.OUTBOUND_SMTP_USERNAME }}
+          password: ${{ secrets.OUTBOUND_SMTP_PASSWORD }}
+          from: "Github actions <${{ secrets.OUTBOUND_FROM }}>"
+          to: ${{ secrets.AMAZON_KINDLE_ADDRESS }}
+          subject: "Unhook email check"
+          body: "Made-up attachment from the email check."
+          attachments: check/email-check.epub

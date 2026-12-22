@@ -14,49 +14,58 @@ on:
         required: false
         default: "7"
 
+permissions:
+  contents: read
+
 jobs:
   fetch-and-send:
     runs-on: ubuntu-latest
     env:
-      BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
-      BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
       LIMIT: ${{ inputs.limit || '1000' }}
       SINCE_DAYS: ${{ inputs.since_days || '7' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --locked --no-dev
 
       - name: Fetch Bluesky feed
+        env:
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
         run: |
-          uv run python -m unhook.cmd fetch \
+          uv run --no-sync python -m unhook.cmd fetch \
             --limit "$LIMIT" \
             --since-days "$SINCE_DAYS" \
             --output "kindle_feed.parquet"
 
       - name: Export EPUB
+        env:
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
         run: |
-          uv run python -m unhook.cmd export-epub \
+          uv run --no-sync python -m unhook.cmd export-epub \
             --limit "$LIMIT" \
             --file-prefix kindle
 
       - name: Send EPUB via email
-        uses: dawidd6/action-send-mail@v5
+        uses: dawidd6/action-send-mail@7ac0fb1e367721ffc3985c672ba2e7659379bc00 # v5
         with:
-          server_address: smtp.gmail.com
-          server_port: 587
-          username: ${{ secrets.SMTP_USERNAME }}
-          password: ${{ secrets.GAPPPWD }}
-          secure: false
+          server_address: ${{ vars.OUTBOUND_SMTP_HOST || 'smtp.gmail.com' }}
+          server_port: 465
+          secure: true
+          username: ${{ secrets.OUTBOUND_SMTP_USERNAME }}
+          password: ${{ secrets.OUTBOUND_SMTP_PASSWORD }}
           subject: "Bluesky feed EPUB"
           to: ${{ secrets.AMAZON_KINDLE_ADDRESS }}
-          from: "Github actions <${{ secrets.SMTP_USERNAME }}>"
+          from: "Github actions <${{ secrets.OUTBOUND_FROM }}>"
           body: "Automated EPUB export from integration run."
           attachments: "exports/*.epub"

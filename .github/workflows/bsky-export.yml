@@ -1,0 +1,122 @@
+name: Bluesky raw export
+
+# Emails one closed window of the timeline as JSON (bsky-export) to
+# EXPORT_RECIPIENT, for an agent to read. The subject always starts with
+# "Bluesky raw export", which the recipient's mail filter matches.
+#
+# The repository is public: anyone can read this job's log and download its
+# artifacts. So the export is mailed, never uploaded, and the log shows only
+# counts.
+#
+# Not scheduled yet. Runs on this repository start 2 to 20 hours after their
+# cron time (see docs/email_setup.md), so the window has to close well before
+# whatever reads the export.
+run-name: ${{ inputs.as_of && format('Backfill as of {0}', inputs.as_of) || 'Bluesky raw export' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      as_of:
+        description: "Backfill the window that had last closed at this UTC time, e.g. 2026-12-21T07:00:00 (empty: the latest window, unless already sent)"
+        required: false
+        default: ""
+      limit:
+        description: "Maximum number of timeline items to fetch (empty: the CLI's default)"
+        required: false
+        default: ""
+
+concurrency:
+  group: bluesky-export
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read # to see whether the window was already sent
+
+jobs:
+  export-and-send:
+    runs-on: ubuntu-latest
+    env:
+      AS_OF: ${{ inputs.as_of }}
+      LIMIT: ${{ inputs.limit }}
+      # Half a week, so windows close at the same two times every week. The
+      # anchor is any instant on a boundary: Monday 06:00, Thursday 18:00 UTC.
+      WINDOW_HOURS: "84"
+      ANCHOR: "2026-12-21T06:00:00+0000"
+      EXPORT: exports/bluesky-week.json
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --locked --no-dev
+
+      - name: Export the window
+        id: export
+        env:
+          BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+          BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+        run: |
+          uv run --no-sync python -m unhook.cmd bsky-export \
+            --window-hours "$WINDOW_HOURS" \
+            --anchor "$ANCHOR" \
+            ${AS_OF:+--as-of "$AS_OF"} \
+            ${LIMIT:+--limit "$LIMIT"} \
+            --output "$EXPORT"
+
+          if [ ! -f "$EXPORT" ]; then
+            echo "::error::The window holds no posts, which a followed timeline never does. Nothing was sent."
+            exit 1
+          fi
+          du -h "$EXPORT"
+          jq -r '"start=\(.window.start[:16])Z", "end=\(.window.end[:16])Z", "complete=\(.complete)"' \
+            "$EXPORT" >> "$GITHUB_OUTPUT"
+
+      # A green run that is not a backfill sent the window that was the latest
+      # when it started. So one that started after this window closed sent
+      # this window, and no other record of what was sent is needed.
+      - name: Check whether this window was already sent
+        id: sent
+        if: inputs.as_of == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINDOW_END: ${{ steps.export.outputs.end }}
+        run: |
+          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/bsky-export.yml/runs?status=success&per_page=50" \
+            | jq --arg end "${WINDOW_END%Z}:00Z" '[.workflow_runs[]
+                | select(.display_title | startswith("Backfill") | not)
+                | select(.run_started_at >= $end)] | length')"
+          if [ "$count" -gt 0 ]; then
+            echo "::notice::The window ending $WINDOW_END was already sent. To send it again, run with as_of."
+            echo "already=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Email the export
+        if: steps.sent.outputs.already != 'true'
+        uses: dawidd6/action-send-mail@7ac0fb1e367721ffc3985c672ba2e7659379bc00 # v5
+        with:
+          server_address: ${{ vars.OUTBOUND_SMTP_HOST || 'smtp.gmail.com' }}
+          server_port: 465
+          secure: true
+          username: ${{ secrets.OUTBOUND_SMTP_USERNAME }}
+          password: ${{ secrets.OUTBOUND_SMTP_PASSWORD }}
+          from: "Github actions <${{ secrets.OUTBOUND_FROM }}>"
+          to: ${{ secrets.EXPORT_RECIPIENT }}
+          subject: "Bluesky raw export ${{ steps.export.outputs.start }} to ${{ steps.export.outputs.end }}"
+          body: "Bluesky timeline as JSON (unhook bsky-export), for an agent to read. Complete: ${{ steps.export.outputs.complete }}."
+          attachments: ${{ env.EXPORT }}
+
+      # After the send, so that a partial export still arrives, but the run
+      # goes red and GitHub reports it.
+      - name: Fail if the export is incomplete
+        if: steps.export.outputs.complete != 'true'
+        run: |
+          echo "::error::The export stopped at its limit and misses the start of the window. Run again with a higher limit."
+          exit 1

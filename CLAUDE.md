@@ -33,8 +33,8 @@ Generate an app password at: https://bsky.app/settings/app-passwords
 
 For Gmail/newsletter features, set environment variables:
 ```bash
-SMTP_USERNAME=your-gmail@gmail.com
-GAPPPWD=your-gmail-app-password
+NEWSLETTER_IMAP_USERNAME=your-newsletter-account@gmail.com
+NEWSLETTER_IMAP_APP_PASSWORD=its-app-password
 ```
 
 ## Commands
@@ -60,6 +60,26 @@ uv run unhook export-epub --repost-min-length 300    # minimum repost length
 uv run unhook export-epub --file-prefix my-digest    # custom filename prefix
 uv run unhook export-epub --output-dir ./out         # custom output directory
 ```
+
+### Exporting the Timeline for an Agent
+Write one closed window of the timeline to JSON, with no model call, for an
+agent or script to read:
+```bash
+uv run unhook bsky-export                            # last closed week, Mon 18:00 -> Mon 18:00 UTC
+uv run unhook bsky-export --window-hours 84          # last closed half-week
+uv run unhook bsky-export --as-of 2026-12-15         # backfill: the window last closed at that moment
+uv run unhook bsky-export --since-days 7             # trailing 7 days instead
+uv run unhook bsky-export --output week.json         # default: exports/bluesky-week-<end date>.json
+```
+
+The file holds the posts with full text and web URLs (reposts merged,
+self-threads folded in, quoted text inlined), the links they share grouped
+by normalised URL with everyone who shared each, and busy conversations
+fetched in full. An `about` field in the file describes it.
+
+`--as-of` picks the same fixed window a run at that moment would have used,
+so a backfill neither overlaps nor leaves a gap. Prefer it to
+`--since-days`.
 
 ### Gmail to Kindle EPUB
 Fetch emails from a Gmail label and export as EPUB. This is the scheduled
@@ -199,6 +219,7 @@ uv run tox -e pre-commit
 - Commands:
   - `fetch`: Fetch Bluesky timeline posts and save to parquet
   - `export-epub`: Fetch posts and export as EPUB with images
+  - `bsky-export`: One closed window of the timeline as JSON, for an agent to read
   - `gmail-to-kindle`: Fetch Gmail emails by label and export as EPUB
   - `substack-to-kindle`: Fetch Substack posts via JSON API and export as EPUB
   - `list-subscriptions`: List Substack subscriptions to build `SUBSTACK_PUBLICATIONS`
@@ -211,6 +232,8 @@ uv run tox -e pre-commit
   - `constants.py`: Bluesky API type constants and helpers
   - `epub_builder.py`: EPUB file builder for Bluesky posts (markdown to HTML, image embedding)
   - `epub_service.py`: Orchestrates feed fetching, image downloading/compression, repost handling, and EPUB export
+  - `digest_collect.py`: Posts with IDs (reposts merged, self-threads folded in), shared links grouped by normalised URL, and full conversations from `get_post_thread`
+  - `bsky_export.py`: What `digest_collect` gathers for a window, as JSON
   - `gmail_service.py`: Gmail IMAP client for fetching emails by label, filtered to an exact `Window` (IMAP `SINCE` is only date-granular, so it serves as a coarse prefilter)
   - `window.py`: Digest windows that tile the calendar from a fixed anchor, so a stateless digest neither repeats nor skips content
   - `email_content.py`: Email content parsing (HTML/text bodies, inline images, external image extraction)
@@ -219,11 +242,14 @@ uv run tox -e pre-commit
 - `tests/`: Test files mirroring source structure
   - `conftest.py`: Shared fixtures (`make_post`, `make_repost`, `make_post_mock`, `mock_env_vars`, etc.)
 - `docs/`: Documentation
+  - `email_setup.md`: Which account and secret each workflow uses, how to switch accounts, and what the reader of the Bluesky export can rely on
   - `self_thread_research.md`: Research notes on Bluesky reply metadata for thread detection
 - `.github/workflows/`: CI/CD workflows
   - `test.yml`: Runs tests and pre-commit on push/PR to main (Ubuntu + Windows, Python 3.12)
   - `integration.yml`: Manual dispatch for Bluesky integration test with EPUB export
   - `kindle.yml`: Weekly Bluesky EPUB to Kindle (Saturday 18:00 UTC)
+  - `bsky-export.yml`: Emails the last closed 84-hour window of the timeline as JSON to `EXPORT_RECIPIENT`. Manual dispatch only until a schedule is agreed. It keeps no state: before sending, it asks the Actions API whether a green run already sent the window. The repository is public, so the export is mailed, never uploaded as an artifact, and the log shows only counts
+  - `email-check.yml`: Tries the mail credentials with made-up files. Also runs on a push to any branch but `main` that changes the file, since dispatch only works for files on `main`
   - `gmail-kindle.yml`: Newsletter EPUB to Kindle from a Gmail label. The scheduled newsletter path. Its four cron entries (Monday 18:00, Wednesday 12:00, Friday 06:00 and Sunday 00:00 UTC) are exactly 42 hours apart all the way round the week, matching `WINDOW_HOURS`, so the digest windows tile the week without overlap or gaps. Change one and you must change the others; a `concurrency` group keeps a manual dispatch from racing the cron
   - `substack-kindle.yml`: Substack API EPUB to Kindle, **manual dispatch only**. Cloudflare returns 403 for every `*.substack.com` publication from GitHub-hosted runner IPs, which silently dropped 68 of 104 publications. Measured from a runner: no client-side mitigation changes this — not cipher ordering, browser headers, Chrome TLS/HTTP2 impersonation via `curl_cffi`, nor the RSS feed, which is challenged identically. Custom-domain publications (~34 of the list) are served from their own Cloudflare zones and still work, so dispatch remains useful for those. The run writes a per-publication report, prints it to the job summary, and fails when fewer than `MIN_REACHED_FRACTION` of publications were reachable. `SINCE_DAYS` must match the cadence — the pipeline keeps no record of what it already sent, so a wider window re-sends posts
 - `.env`: Credentials (not committed to git)
@@ -243,7 +269,8 @@ uv run tox -e pre-commit
 
 ### Authentication
 - Bluesky: Uses app passwords (not main account password), loaded from `.env` via `python-dotenv`
-- Gmail: Uses app passwords via IMAP (SMTP_USERNAME + GAPPPWD environment variables)
+- Gmail: Uses app passwords via IMAP (`NEWSLETTER_IMAP_USERNAME` + `NEWSLETTER_IMAP_APP_PASSWORD`)
+- Workflows never hold a credential of the primary email account; it only receives. Reading and sending have separate secrets (`NEWSLETTER_IMAP_*`, `OUTBOUND_*`), each passed only to the step that needs it. Third-party actions are pinned to commit SHAs. See `docs/email_setup.md`
 - `fetch_feed_posts()` in `feed.py` handles Bluesky authentication and API calls
 - `GmailService` in `gmail_service.py` handles Gmail IMAP connection
 

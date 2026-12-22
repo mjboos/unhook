@@ -12,6 +12,7 @@ from ebooklib import ITEM_DOCUMENT, epub
 from typer.testing import CliRunner
 
 from unhook.cmd import app, main
+from unhook.gmail_service import LabelNotFoundError
 from unhook.substack_service import DigestResult
 
 
@@ -219,6 +220,40 @@ class TestGmailToKindle:
 
             assert result.exit_code == 0
             assert "No emails found" in result.output
+
+    def test_credentials_from_env(self, runner: CliRunner, monkeypatch, tmp_path):
+        """It reads the newsletter mailbox's own credentials."""
+        monkeypatch.setenv("NEWSLETTER_IMAP_USERNAME", "news@example.com")
+        monkeypatch.setenv("NEWSLETTER_IMAP_APP_PASSWORD", "news-pass")
+        export = AsyncMock(return_value=tmp_path / "newsletters.epub")
+        with patch("unhook.gmail_epub_service.export_gmail_to_epub", export):
+            result = runner.invoke(app, ["gmail-to-kindle"])
+
+        assert result.exit_code == 0, result.output
+        config = export.await_args.kwargs["config"]
+        assert config.email_address == "news@example.com"
+        assert config.app_password == "news-pass"
+
+    def test_ignores_the_old_shared_credentials(self, runner: CliRunner, monkeypatch):
+        """The names that held the primary account's password are not read."""
+        monkeypatch.setenv("SMTP_USERNAME", "primary@example.com")
+        monkeypatch.setenv("GAPPPWD", "primary-pass")
+        result = runner.invoke(app, ["gmail-to-kindle"])
+        assert result.exit_code == 1
+        assert "Gmail address required" in result.output
+
+    def test_missing_label_fails(self, runner: CliRunner):
+        """A label the mailbox lacks fails the run instead of skipping it."""
+        export = AsyncMock(side_effect=LabelNotFoundError("no label 'news'"))
+        with patch("unhook.gmail_epub_service.export_gmail_to_epub", export):
+            result = runner.invoke(
+                app,
+                ["gmail-to-kindle", "--gmail-address", "a@b.c"]
+                + ["--gmail-app-password", "x"],
+            )
+
+        assert result.exit_code == 1
+        assert "no label 'news'" in result.output
 
 
 class TestSubstackToKindle:
@@ -476,3 +511,111 @@ class TestListSubscriptions:
             runner.invoke(app, ["list-subscriptions"])
 
         assert mock_list.await_args.kwargs["sid"] == "env-cookie"
+
+
+@pytest.fixture
+def no_dotenv(monkeypatch):
+    """Keep a developer's .env out of the CLI tests."""
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+
+
+def test_tracebacks_hide_local_variables():
+    """Tracebacks in public Actions logs must not print local variables."""
+    assert app.pretty_exceptions_show_locals is False
+
+
+@pytest.fixture
+def export_result(tmp_path):
+    """A finished export, as export_bsky_week returns it."""
+    from unhook.bsky_export import ExportResult
+    from unhook.window import Window
+
+    window = Window(
+        start=datetime(2026, 11, 23, 18, tzinfo=UTC),
+        end=datetime(2026, 11, 30, 18, tzinfo=UTC),
+    )
+    return ExportResult(window=window, output_path=tmp_path / "week.json")
+
+
+def test_bsky_export_last_closed_week(runner: CliRunner, no_dotenv, export_result):
+    """By default it exports the last closed week to a dated file."""
+    with patch(
+        "unhook.bsky_export.export_bsky_week", return_value=export_result
+    ) as export:
+        result = runner.invoke(app, ["bsky-export", "--limit", "300"])
+
+    assert result.exit_code == 0, result.output
+    output, window = export.call_args.args
+    assert window.hours == 168
+    assert window.end.strftime("%a %H:%M") == "Mon 18:00"
+    assert output == Path("exports") / f"bluesky-week-{window.end:%Y-%m-%d}.json"
+    assert export.call_args.kwargs == {
+        "limit": 300,
+        "min_replies": 5,
+        "max_threads": 25,
+    }
+    assert f"Wrote {export_result.output_path}" in result.output
+
+
+def test_bsky_export_backfill_to_chosen_file(
+    runner: CliRunner, no_dotenv, export_result, tmp_path
+):
+    """--since-days exports a trailing window to the file given."""
+    output = tmp_path / "custom.json"
+    with patch(
+        "unhook.bsky_export.export_bsky_week", return_value=export_result
+    ) as export:
+        result = runner.invoke(
+            app, ["bsky-export", "--since-days", "3", "--output", str(output)]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert "Backfill window" in result.output
+    assert export.call_args.args[0] == output
+
+
+def test_bsky_export_empty_week(runner: CliRunner, no_dotenv, export_result):
+    """An empty window says so and writes nothing."""
+    export_result.output_path = None
+    with patch("unhook.bsky_export.export_bsky_week", return_value=export_result):
+        result = runner.invoke(app, ["bsky-export"])
+
+    assert result.exit_code == 0
+    assert "No posts found" in result.output
+
+
+@pytest.mark.parametrize(
+    ("as_of", "end"),
+    [
+        ("2026-12-21T06:00:00+0000", "2026-12-21T06:00"),  # on the boundary
+        ("2026-12-21T06:00:00", "2026-12-21T06:00"),  # no offset means UTC
+        ("2026-12-21T06:59:59+0100", "2026-12-17T18:00"),  # 05:59:59 UTC
+        ("2026-12-20", "2026-12-17T18:00"),
+    ],
+)
+def test_bsky_export_as_of_picks_an_exact_period(
+    runner: CliRunner, no_dotenv, export_result, as_of, end
+):
+    """--as-of backfills the same window a run at that moment would have used."""
+    args = ["--window-hours", "84", "--anchor", "2026-12-21T06:00:00+0000"]
+    with patch(
+        "unhook.bsky_export.export_bsky_week", return_value=export_result
+    ) as export:
+        result = runner.invoke(app, ["bsky-export", *args, "--as-of", as_of])
+
+    assert result.exit_code == 0, result.output
+    window = export.call_args.args[1]
+    assert window.end == datetime.fromisoformat(end).replace(tzinfo=UTC)
+    assert window.hours == 84
+
+
+@pytest.mark.parametrize(
+    "args", [["--as-of", "2999-01-01"], ["--as-of", "2026-01-01", "--since-days", "3"]]
+)
+def test_bsky_export_rejects_bad_as_of(runner: CliRunner, no_dotenv, args):
+    """An open period, or two ways to choose the window, is an error."""
+    with patch("unhook.bsky_export.export_bsky_week") as export:
+        result = runner.invoke(app, ["bsky-export", *args])
+
+    assert result.exit_code == 2
+    export.assert_not_called()

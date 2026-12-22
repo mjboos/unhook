@@ -38,9 +38,11 @@ Generate an app password at: https://bsky.app/settings/app-passwords
 Set these environment variables (or pass them as CLI options):
 
 ```
-SMTP_USERNAME=your-gmail@gmail.com
-GAPPPWD=your-gmail-app-password
+NEWSLETTER_IMAP_USERNAME=your-newsletter-account@gmail.com
+NEWSLETTER_IMAP_APP_PASSWORD=its-app-password
 ```
+
+An app password opens the whole mailbox, so use a separate account that only receives newsletters. See [docs/email_setup.md](docs/email_setup.md).
 
 ## Usage
 
@@ -66,6 +68,17 @@ $ uv run unhook export-epub --file-prefix my-digest    # custom filename prefix
 $ uv run unhook export-epub --output-dir ./out         # custom output directory
 ```
 
+### Export the timeline for an agent
+
+Writes one closed window of your timeline to JSON, with no model call: every post with its full text and URL, the links people shared grouped by URL with everyone who shared each, and busy conversations in full.
+
+```console
+$ uv run unhook bsky-export                            # last closed week, Mon 18:00 -> Mon 18:00 UTC
+$ uv run unhook bsky-export --window-hours 84          # last closed half-week
+$ uv run unhook bsky-export --as-of 2026-12-15         # the week that had last closed on that date
+$ uv run unhook bsky-export --output week.json         # default: exports/bluesky-week-<end date>.json
+```
+
 ### Export Gmail newsletters to EPUB
 
 ```console
@@ -87,22 +100,27 @@ In your fork, open **Actions** and enable workflows if GitHub prompts you.
 
 Go to **Settings → Secrets and variables → Actions → New repository secret** and add:
 
-- `SMTP_USERNAME`: Gmail address used to send mail (for example `you@gmail.com`)
-- `GAPPPWD`: Gmail app password for that sender account
+- `NEWSLETTER_IMAP_USERNAME`, `NEWSLETTER_IMAP_APP_PASSWORD`: The Gmail account that receives your newsletters
+- `OUTBOUND_SMTP_USERNAME`, `OUTBOUND_SMTP_PASSWORD`: The account or provider that sends the files
+- `OUTBOUND_FROM`: The sender's email address, which must be on Amazon's list of approved senders
+- `EXPORT_RECIPIENT`: Where to send the Bluesky raw export
 - `AMAZON_KINDLE_ADDRESS`: Your Kindle send-to-Kindle email address
 - `BLUESKY_HANDLE`: Your Bluesky handle (only needed for Bluesky workflows)
 - `BLUESKY_APP_PASSWORD`: Bluesky app password (only needed for Bluesky workflows)
+
+Don't use your primary email account's password for any of these. [docs/email_setup.md](docs/email_setup.md) explains the setup, including how to send through a provider other than Gmail. Run `email-check.yml` to try the credentials.
 
 ### 3) What each workflow does
 
 - **`test.yml`** (push/PR to `main`): Runs tests and pre-commit checks on CI. No secrets required.
 - **`integration.yml`** (manual only): Fetches Bluesky posts and exports an EPUB for smoke testing. Requires `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD`.
-- **`kindle.yml`** (scheduled + manual): On Monday and Thursday at 18:00 UTC, fetches Bluesky posts, builds an EPUB, and emails it to your Kindle. Requires all Bluesky + Gmail/Kindle secrets.
-- **`substack-kindle.yml`** (scheduled + manual): Daily at 18:00 UTC, fetches recent posts from the Substack publications listed in the `SUBSTACK_PUBLICATIONS` repository variable, builds an EPUB, and emails it to your Kindle. Requires `SMTP_USERNAME`, `GAPPPWD`, `AMAZON_KINDLE_ADDRESS`; set the optional `SUBSTACK_SID` secret to include subscriber-only posts you have access to.
+- **`kindle.yml`** (scheduled + manual): On Monday and Thursday at 18:00 UTC, fetches Bluesky posts, builds an EPUB, and emails it to your Kindle. Requires the Bluesky secrets, the `OUTBOUND_*` secrets and `AMAZON_KINDLE_ADDRESS`.
+- **`gmail-kindle.yml`** (scheduled + manual): Four times a week, builds an EPUB from the newsletters under a Gmail label and emails it to your Kindle. Requires the `NEWSLETTER_IMAP_*` and `OUTBOUND_*` secrets and `AMAZON_KINDLE_ADDRESS`.
+- **`bsky-export.yml`** (manual only): Emails the last closed half-week of your Bluesky timeline as JSON to `EXPORT_RECIPIENT`. Requires the Bluesky and `OUTBOUND_*` secrets.
+- **`email-check.yml`** (manual, and on branches that change it): Reads the newsletter label and sends made-up files to both recipients, to try the credentials.
+- **`substack-kindle.yml`** (manual only): Fetches recent posts from the Substack publications listed in the `SUBSTACK_PUBLICATIONS` repository variable, builds an EPUB, and emails it to your Kindle. Requires the `OUTBOUND_*` secrets and `AMAZON_KINDLE_ADDRESS`; set the optional `SUBSTACK_SID` secret to include subscriber-only posts you have access to.
 
 Both `kindle.yml` and `substack-kindle.yml` also support manual runs via **Run workflow** with custom inputs (for example `since_days` or `publications`).
-
-Newsletters can also be pulled from a Gmail label with `unhook gmail-to-kindle`, but no workflow runs it on a schedule — the Substack API path replaced it.
 
 ## Development
 

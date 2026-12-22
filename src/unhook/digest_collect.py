@@ -30,14 +30,38 @@ logger = logging.getLogger(__name__)
 IGNORED_LINK_HOSTS = frozenset(
     {"bsky.app", "go.bsky.app", "tenor.com", "media.tenor.com", "giphy.com"}
 )
+# Query parameters that say who shared a link or where it was clicked, not
+# what it points to. Left in, they split shares of one page into several.
 TRACKING_PARAMS = frozenset(
-    {"fbclid", "gclid", "igshid", "mc_cid", "mc_eid", "ref", "ref_src", "si"}
+    {
+        "_gl",
+        "cmp",  # The Guardian
+        "dclid",
+        "fbclid",
+        "gbraid",
+        "gclid",
+        "igshid",
+        "mc_cid",
+        "mc_eid",
+        "msclkid",
+        "ref",
+        "ref_src",
+        "si",
+        "smid",  # The New York Times
+        "wbraid",
+    }
 )
+# Substack share links carry the sharer's referral code, on its own domains
+# and on publications' custom ones alike, whose posts all live under /p/.
+SUBSTACK_SHARE_PARAMS = frozenset({"r", "showwelcomeonshare", "triedredirect"})
+_SUBSTACK_APP_PATH = re.compile(r"^/pub/(?P<publication>[\w-]+)(?P<post>/p/.+)$")
 # arXiv papers get shared as /abs/, /pdf/ and versioned links to the same paper.
 _ARXIV_PATH = re.compile(r"^/(?:abs|pdf)/(?P<id>.+?)(?:v\d+)?(?:\.pdf)?$")
 
-# A weekly digest of a busy timeline; the API serves 100 posts per request.
-DEFAULT_LIMIT = 2000
+# A safety cap rather than a target: fetching stops at the start of the
+# window anyway. A busy timeline measured 2,000 items in 4.5 days, so a week
+# can run to 3,000-5,000; the API serves 100 per request.
+DEFAULT_LIMIT = 10_000
 # A post needs this many replies before its conversation is fetched in full.
 DEFAULT_MIN_REPLIES = 5
 DEFAULT_MAX_THREADS = 25
@@ -172,12 +196,17 @@ def normalize_url(url: object) -> str | None:
     path = parts.path.rstrip("/")
     if host == "arxiv.org" and (match := _ARXIV_PATH.match(path)):
         path = f"/abs/{match['id']}"
+    if host == "open.substack.com" and (match := _SUBSTACK_APP_PATH.match(path)):
+        host, path = f"{match['publication']}.substack.com", match["post"]
 
+    dropped = TRACKING_PARAMS
+    if path.startswith("/p/"):
+        dropped = dropped | SUBSTACK_SHARE_PARAMS
     query = urlencode(
         [
             (key, value)
             for key, value in parse_qsl(parts.query, keep_blank_values=True)
-            if not key.lower().startswith("utm_") and key.lower() not in TRACKING_PARAMS
+            if not key.lower().startswith("utm_") and key.lower() not in dropped
         ]
     )
     return urlunsplit(("https", host, path, query, ""))

@@ -110,7 +110,12 @@ def _extract_image_urls(post_data: dict) -> list[str]:
 
 
 def _apply_link_facets(text: str, facets: list[dict]) -> str:
-    """Replace text ranges with numbered markdown links based on facets."""
+    """Turn link facets into markdown links that keep the post's own text.
+
+    Bluesky shows a link as the text it covers: a word, a bare domain, or a
+    URL shortened with an ellipsis. Ranges with no visible text are labelled
+    ``link1``, ``link2``... in order.
+    """
 
     if not text or not facets:
         return text
@@ -138,8 +143,9 @@ def _apply_link_facets(text: str, facets: list[dict]) -> str:
         index = facet.get("index")
         if not isinstance(index, dict):
             continue
-        byte_start = coerce_int(index.get("byteStart") or index.get("byte_start"))
-        byte_end = coerce_int(index.get("byteEnd") or index.get("byte_end"))
+        # Not `a or b`: a link at the very start of a post has offset 0.
+        byte_start = coerce_int(index.get("byteStart", index.get("byte_start")))
+        byte_end = coerce_int(index.get("byteEnd", index.get("byte_end")))
         if byte_start is None or byte_end is None:
             continue
         if byte_start < 0 or byte_end > len(byte_text) or byte_start >= byte_end:
@@ -166,6 +172,9 @@ def _apply_link_facets(text: str, facets: list[dict]) -> str:
         numbered.append((byte_start, byte_end, uri, f"link{idx}"))
 
     for byte_start, byte_end, uri, label in sorted(numbered, reverse=True):
+        shown = byte_text[byte_start:byte_end].decode("utf-8", errors="replace")
+        if shown.strip():
+            label = shown.replace("[", "\\[").replace("]", "\\]")
         replacement = f"[{label}]({uri})".encode()
         byte_text = byte_text[:byte_start] + replacement + byte_text[byte_end:]
 

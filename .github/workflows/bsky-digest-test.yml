@@ -24,9 +24,9 @@ on:
         required: false
         default: "7"
       limit:
-        description: "Maximum number of timeline posts to fetch"
+        description: "Maximum number of timeline items to fetch (empty: the CLI's default)"
         required: false
-        default: "2000"
+        default: ""
 
 concurrency:
   group: bluesky-digest-test
@@ -42,7 +42,7 @@ jobs:
       # Optional repository variable; the CLI's default model is used if unset.
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
       SINCE_DAYS: ${{ inputs.since_days || '7' }}
-      LIMIT: ${{ inputs.limit || '2000' }}
+      LIMIT: ${{ inputs.limit }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,7 +60,7 @@ jobs:
         run: |
           uv run python -m unhook.cmd bsky-digest \
             --since-days "$SINCE_DAYS" \
-            --limit "$LIMIT" \
+            ${LIMIT:+--limit "$LIMIT"} \
             --output-dir exports \
             --file-prefix bluesky-digest-test \
             --report-json exports/report.json | tee digest.log

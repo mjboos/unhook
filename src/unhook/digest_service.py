@@ -71,13 +71,18 @@ class DigestResult:
     output_path: Path | None = None
     prompt_path: Path | None = None
 
+    @property
+    def limit_reached(self) -> bool:
+        """Whether the fetch stopped at --limit, short of the window's start."""
+        return bool(self.limit and self.posts and self.fetched >= self.limit)
+
     def summary_lines(self) -> list[str]:
         lines = [
             f"Fetched {self.fetched:,} timeline items; collected "
             f"{len(self.posts)} posts, {len(self.links)} shared links "
             f"and {len(self.threads)} conversations"
         ]
-        if self.limit and self.fetched >= self.limit:
+        if self.limit_reached:
             lines.append(
                 f"Reached the --limit of {self.limit:,}: the start of the "
                 "window may be missing. Raise --limit to cover all of it."
@@ -112,6 +117,7 @@ class DigestResult:
                 post.id: {
                     "author": post.author.handle,
                     "url": post.web_url,
+                    "created_at": post.created_at.isoformat(),
                     "likes": post.likes,
                     "replies": post.replies,
                     "text": post.body[:280],
@@ -182,7 +188,12 @@ async def export_bsky_digest(
     result.plan = clean_plan(summary.plan, result.posts, result.links, result.threads)
 
     digest = assemble_digest(
-        result.plan, result.posts, result.links, result.threads, window
+        result.plan,
+        result.posts,
+        result.links,
+        result.threads,
+        window,
+        covers_from=result.posts[0].created_at if result.limit_reached else None,
     )
     result.plan.meme_post_ids = [post.id for post in digest.memes]
     image_urls = digest.image_urls()
@@ -212,8 +223,13 @@ def assemble_digest(
     links: list[SharedLink],
     threads: list[Thread],
     window: Window,
+    covers_from: datetime | None = None,
 ) -> Digest:
-    """Resolve a cleaned plan's IDs into the content the EPUB shows."""
+    """Resolve a cleaned plan's IDs into the content the EPUB shows.
+
+    ``covers_from`` marks a digest whose fetch stopped short of the window's
+    start, at the time of the oldest post it saw.
+    """
     posts_by_id = {post.id: post for post in posts}
     links_by_id = {link.id: link for link in links}
     threads_by_id = {thread.id: thread for thread in threads}
@@ -253,6 +269,7 @@ def assemble_digest(
         discussions=discussions,
         workflow_posts=workflow_posts,
         memes=memes,
+        covers_from=covers_from,
     )
 
 

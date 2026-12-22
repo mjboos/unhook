@@ -50,7 +50,10 @@ reading: blog posts, essays, papers and preprints, long-form articles, \
 tools and datasets. Skip links that are only product promotion, event \
 sign-ups or otherwise trivial. For each, write one sentence on what the \
 link is and one sentence on how the people who shared it reacted (excited, \
-critical, mixed; what they singled out). Put each link in one cluster only.
+critical, mixed; what they singled out), naming them by display name. Use \
+only what their posts say. When one person shared a link, say what that \
+person made of it; don't describe "readers" or "commenters" the posts don't \
+show. Put each link in one cluster only.
 
 3. In-depth discussions, chosen from THREADS. Pick conversations with real \
 back-and-forth: arguments, evidence, disagreement, expertise. Favour AI and \
@@ -82,7 +85,10 @@ class LinkPick(BaseModel):
     link_id: str = Field(description="ID of a shared link, e.g. L3")
     summary: str = Field(description="One sentence on what the linked page is")
     sentiment: str = Field(
-        description="One sentence on how the people who shared it reacted"
+        description=(
+            "One sentence on how the people who shared it reacted, by name, "
+            "from what their posts say"
+        )
     )
 
 

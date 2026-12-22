@@ -70,6 +70,9 @@ class Digest:
     discussions: list[DiscussionEntry] = field(default_factory=list)
     workflow_posts: list[DigestPost] = field(default_factory=list)
     memes: list[DigestPost] = field(default_factory=list)
+    # Set when the fetch limit stopped short of the window's start: the
+    # time of the oldest post the digest saw.
+    covers_from: datetime | None = None
 
     @property
     def title(self) -> str:
@@ -181,14 +184,18 @@ def _overview_html(digest: Digest) -> str:
         f"<li>{count} {singular if count == 1 else plural}</li>"
         for count, singular, plural in counts
     )
-    window = (
-        f"{digest.window.start:%a %d %b %H:%M} to "
-        f"{digest.window.end:%a %d %b %Y %H:%M} UTC"
+    start = digest.covers_from or digest.window.start
+    coverage = (
+        f"Your timeline from {start:%a %d %b %H:%M} to "
+        f"{digest.window.end:%a %d %b %Y %H:%M} UTC."
     )
+    if digest.covers_from:
+        coverage += (
+            " The fetch limit was reached before the start of the week, "
+            f"{digest.window.start:%a %d %b %H:%M}."
+        )
     return (
-        f"<h1>{escape(digest.title)}</h1>"
-        f'<p class="meta">Your timeline from {window}.</p>'
-        f"<ul>{items}</ul>"
+        f'<h1>{escape(digest.title)}</h1><p class="meta">{coverage}</p><ul>{items}</ul>'
     )
 
 

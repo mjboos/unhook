@@ -41,6 +41,26 @@ from unhook.digest_collect import (
             "https://example.com/post?id=3",
         ),
         ("https://example.com/a?ref=x&fbclid=y", "https://example.com/a"),
+        (
+            "https://theguardian.com/tech/2026/dec/21/a?CMP=bsky_gu",
+            "https://theguardian.com/tech/2026/dec/21/a",
+        ),
+        (
+            "https://nytimes.com/2026/a.html?smid=nytcore",
+            "https://nytimes.com/2026/a.html",
+        ),
+        # Substack share links name the sharer; custom domains too.
+        (
+            "https://tim.substack.com/p/thanks?r=2cpk&showWelcomeOnShare=true",
+            "https://tim.substack.com/p/thanks",
+        ),
+        ("https://www.astralcodexten.com/p/x?r=9", "https://astralcodexten.com/p/x"),
+        (
+            "https://open.substack.com/pub/verysane/p/bullies?r=2otjc9",
+            "https://verysane.substack.com/p/bullies",
+        ),
+        # Outside a Substack post, r may be the content itself.
+        ("https://example.com/watch?r=7", "https://example.com/watch?r=7"),
         ("https://arxiv.org/pdf/2411.01234v2", "https://arxiv.org/abs/2411.01234"),
         ("https://arxiv.org/abs/2411.01234v1", "https://arxiv.org/abs/2411.01234"),
         ("https://arxiv.org/pdf/2411.01234.pdf", "https://arxiv.org/abs/2411.01234"),

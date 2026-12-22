@@ -194,6 +194,7 @@ async def test_export_bsky_digest_builds_sectioned_epub(tmp_path, timeline):
     report = result.to_dict()
     json.dumps(report)
     assert report["posts"]["P1"]["author"] == "rita.bsky.social"
+    assert report["posts"]["P1"]["created_at"].startswith("2026-11-")
     assert report["threads"]["T1"]["root_post"] == "P1"
     assert report["links"]["L1"]["posts"] == ["P2"]
     assert report["usage"]["prompt_tokens"] == 1000
@@ -284,6 +285,7 @@ def test_empty_digest_has_only_an_overview(tmp_path):
     _, chapters = _read_book(path)
     assert list(chapters) == ["overview.xhtml", "nav.xhtml"]
     assert "<li>0 topics</li>" in chapters["overview.xhtml"]
+    assert "Your timeline from Mon 23 Nov 18:00 to" in chapters["overview.xhtml"]
 
 
 def test_discussion_without_title_and_missing_images(tmp_path):
@@ -348,3 +350,23 @@ async def test_export_bsky_digest_warns_when_limit_reached(tmp_path, timeline):
         )
 
     assert "Reached the --limit of 7" in result.summary_lines()[1]
+
+
+@pytest.mark.asyncio
+async def test_export_bsky_digest_names_coverage_when_limit_reached(tmp_path, timeline):
+    """A digest cut short by the limit says from when it really covers."""
+    items, client = timeline
+
+    with (
+        patch("unhook.digest_service.fetch_feed_posts", return_value=items),
+        patch("unhook.digest_service.download_images", side_effect=_fake_download),
+    ):
+        result = await export_bsky_digest(
+            tmp_path, WINDOW, FakeSummarizer(), client=client, limit=7
+        )
+
+    oldest = result.posts[0].created_at
+    _, chapters = _read_book(result.output_path)
+    overview = chapters["overview.xhtml"]
+    assert f"Your timeline from {oldest:%a %d %b %H:%M} to" in overview
+    assert "The fetch limit was reached before the start of the week" in overview

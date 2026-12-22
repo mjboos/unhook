@@ -1,6 +1,7 @@
 """Tests for the weekly digest pipeline and its EPUB."""
 
 import json
+import re
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 
@@ -19,8 +20,21 @@ from tests.digest_factories import (
     thread_response,
     video,
 )
-from unhook.digest_collect import DigestPost, ImageRef, Person, Thread, ThreadPost
-from unhook.digest_epub import Digest, DigestEpubBuilder, DiscussionEntry, _names
+from unhook.digest_collect import (
+    DigestPost,
+    ImageRef,
+    Person,
+    SharedLink,
+    Thread,
+    ThreadPost,
+)
+from unhook.digest_epub import (
+    Digest,
+    DigestEpubBuilder,
+    DiscussionEntry,
+    LinkEntry,
+    _names,
+)
 from unhook.digest_llm import (
     Cluster,
     DigestPlan,
@@ -29,7 +43,7 @@ from unhook.digest_llm import (
     SummaryResult,
     TokenUsage,
 )
-from unhook.digest_service import export_bsky_digest, popular_memes
+from unhook.digest_service import export_bsky_digest
 
 
 def _jpeg() -> bytes:
@@ -40,7 +54,8 @@ def _jpeg() -> bytes:
 
 @pytest.fixture
 def timeline():
-    """A small week: a shared essay, a discussion, a workflow post, memes."""
+    """A small week: an essay, a paper, a research post, a news article, a
+    discussion, a workflow post and a joke the digest leaves out."""
     root = post_view(
         "root",
         "rita",
@@ -66,20 +81,40 @@ def timeline():
         embed=link_card("https://example.com/p", "Why p-values mislead"),
         display_name="Alice",
     )
-    workflow = post_view("wf", "carol", "My notebook + coding agent setup", hours=20)
-    meme = post_view(
-        "meme",
-        "dan",
-        "converged",
-        hours=10,
-        likes=900,
-        embed=images("https://cdn/m.jpg"),
+    paper = post_view(
+        "paper",
+        "pat",
+        "Our new preprint",
+        hours=25,
+        embed=link_card(
+            "https://arxiv.org/abs/2611.01234",
+            "Shrinkage for A/B tests",
+            "We propose a hierarchical prior " + "word " * 100,
+        ),
+        display_name="Pat",
     )
-    dud = post_view("dud", "erin", "a joke nobody liked", hours=5, likes=0)
+    workflow = post_view("wf", "carol", "My notebook + coding agent setup", hours=20)
+    method = post_view(
+        "method",
+        "dan",
+        "Why you should always plot residuals",
+        hours=10,
+        embed=images("https://cdn/resid.jpg", alt="residual plot"),
+    )
+    news = post_view(
+        "news",
+        "erin",
+        "ha, finally",
+        hours=5,
+        embed=link_card(
+            "https://www.nytimes.com/2026/11/29/ai.html", "AI comes for spreadsheets"
+        ),
+        display_name="Erin",
+    )
     robot = post_view(
         "robot", "frank", "robot", hours=4, likes=500, embed=video("https://cdn/v.jpg")
     )
-    items = [item(p) for p in (root, essay, workflow, meme, dud, robot)]
+    items = [item(p) for p in (root, essay, paper, workflow, method, news, robot)]
     items.append(item(essay, reposted_by="hank"))
     client = MagicMock()
     client.get_post_thread.return_value = thread_response(
@@ -96,27 +131,24 @@ class FakeSummarizer:
 
     def summarize(self, prompt: str) -> SummaryResult:
         self.prompts.append(prompt)
-        # Oldest first: P1 rita, P2 alice, P3 carol, P4 dan, P5 erin, P6 frank.
+        # Oldest first: P1 rita, P2 alice, P3 pat, P4 carol, P5 dan, P6 erin,
+        # P7 frank. Links by first share: L1 essay, L2 paper, L3 news.
         plan = DigestPlan(
             clusters=[
                 Cluster(
                     title="Statistics",
                     summary="People argued about p-values.",
                     post_ids=["P2", "P1"],
-                    links=[
-                        LinkPick(
-                            link_id="L1",
-                            summary="An essay on p-values.",
-                            sentiment="Approving, with caveats about priors.",
-                        )
-                    ],
+                    links=[LinkPick(link_id="L1", comment="Alice called it great.")],
                 )
             ],
+            papers=[LinkPick(link_id="L2", comment="")],
+            research_post_ids=["P5"],
             discussions=[
                 DiscussionPick(thread_id="T1", title="A/B testing", summary="Priors.")
             ],
-            workflow_post_ids=["P3"],
-            meme_post_ids=["P5", "P6", "P4"],
+            workflow_post_ids=["P4"],
+            news=[LinkPick(link_id="L3", comment="Erin was pleased.")],
         )
         return SummaryResult(
             plan=plan, usage=TokenUsage(1000, 200, 50), model="gemini-test"
@@ -155,13 +187,12 @@ async def test_export_bsky_digest_builds_sectioned_epub(tmp_path, timeline):
     )
     assert len(summarizer.prompts) == 1
     assert result.output_path.exists()
-    # Erin's unliked joke is not a meme; the rest sort by likes.
-    assert result.plan.meme_post_ids == ["P4", "P6"]
     assert result.summary_lines() == [
-        "Fetched 7 timeline items; collected 6 posts, 1 shared links "
+        "Fetched 8 timeline items; collected 7 posts, 3 shared links "
         "and 1 conversations",
         "gemini-test: 1,000 prompt tokens, 200 output tokens, 50 thinking tokens",
-        "Digest: 1 topics, 1 links, 1 discussions, 1 workflow posts, 2 memes",
+        "Digest: 1 topics, 1 links, 1 papers, 1 research posts, 1 discussions, "
+        "1 workflow posts, 1 news articles",
     ]
 
     book, chapters = _read_book(result.output_path)
@@ -169,27 +200,41 @@ async def test_export_bsky_digest_builds_sectioned_epub(tmp_path, timeline):
     assert list(chapters) == [
         "overview.xhtml",
         "topics.xhtml",
+        "research.xhtml",
         "discussions.xhtml",
         "workflows.xhtml",
-        "memes.xhtml",
+        "news.xhtml",
         "nav.xhtml",
     ]
-    assert "<li>1 topic</li>" in chapters["overview.xhtml"]
-    assert "<li>2 memes</li>" in chapters["overview.xhtml"]
+    overview = chapters["overview.xhtml"]
+    assert "<li>1 topic</li>" in overview
+    assert "<li>1 paper</li>" in overview
+    assert "<li>1 research post</li>" in overview
+    assert "<li>1 news article</li>" in overview
     topics = chapters["topics.xhtml"]
     assert "From Alice and Rita" in topics
     assert 'href="https://example.com/p">Why p-values mislead</a>' in topics
+    assert '<span class="meta">example.com</span>' in topics
+    assert "<p>Alice called it great.</p>" in topics
     assert "Shared by Alice and Hank" in topics
+    research = chapters["research.xhtml"]
+    assert ">Shrinkage for A/B tests</a>" in research
+    # The paper's own blurb, shortened; no comment, since Pat said nothing.
+    assert "We propose a hierarchical prior word" in research
+    assert "word ...</p>" not in research and "word...</p>" in research
+    assert "Shared by Pat" in research
+    assert research.index("Shrinkage") < research.index("<h2>Research posts</h2>")
+    assert "Why you should always plot residuals" in research
+    news = chapters["news.xhtml"]
+    assert ">AI comes for spreadsheets</a>" in news
+    assert "nytimes.com · shared by Erin</span> Erin was pleased.</li>" in news
     discussions = chapters["discussions.xhtml"]
     assert "<h2>A/B testing</h2>" in discussions
     assert "Priors matter, see the plot" in discussions
     assert 'class="reply depth-1"' in discussions
     assert "My notebook + coding agent setup" in chapters["workflows.xhtml"]
-    memes = chapters["memes.xhtml"]
-    assert memes.index("converged") < memes.index("robot")
-    assert "a joke nobody liked" not in memes
-    assert ">Video<" in memes
-    assert len(list(book.get_items_of_type(ITEM_IMAGE))) == 3
+    assert not any(">robot<" in html for html in chapters.values())
+    assert len(list(book.get_items_of_type(ITEM_IMAGE))) == 2
 
     report = result.to_dict()
     json.dumps(report)
@@ -197,6 +242,7 @@ async def test_export_bsky_digest_builds_sectioned_epub(tmp_path, timeline):
     assert report["posts"]["P1"]["created_at"].startswith("2026-11-")
     assert report["threads"]["T1"]["root_post"] == "P1"
     assert report["links"]["L1"]["posts"] == ["P2"]
+    assert report["plan"]["papers"] == [{"link_id": "L2", "comment": ""}]
     assert report["usage"]["prompt_tokens"] == 1000
 
 
@@ -216,7 +262,7 @@ async def test_export_bsky_digest_drops_images_when_too_big(tmp_path, timeline):
 
     book, chapters = _read_book(result.output_path)
     assert list(book.get_items_of_type(ITEM_IMAGE)) == []
-    assert "<img" not in chapters["memes.xhtml"]
+    assert "<img" not in chapters["research.xhtml"]
 
 
 @pytest.mark.asyncio
@@ -233,7 +279,7 @@ async def test_export_bsky_digest_dry_run_writes_prompt(tmp_path, timeline):
     assert result.prompt_path == tmp_path / "dry-prompt.txt"
     assert "[T1]" in result.prompt_path.read_text()
     assert result.summary_lines() == [
-        "Fetched 7 timeline items; collected 6 posts, 1 shared links "
+        "Fetched 8 timeline items; collected 7 posts, 3 shared links "
         "and 1 conversations"
     ]
     assert result.to_dict()["plan"] is None
@@ -267,15 +313,23 @@ def _post(post_id: str, likes: int) -> DigestPost:
     )
 
 
-def test_popular_memes_keeps_well_liked_candidates():
-    """Memes must beat the week's like threshold; at most MAX_MEMES."""
-    week = [_post(f"P{i}", likes=i) for i in range(1, 9)]
-    candidates = [week[0], week[6], week[7]]
+def test_links_without_title_comment_or_sharers(tmp_path):
+    """A bare link shows just its address, in full sections and in the news."""
+    bare = SharedLink(id="L1", url="https://example.org/report.pdf")
+    entry = LinkEntry(link=bare, comment="", sharers=[])
+    digest = Digest(window=WINDOW, papers=[entry], news=[entry])
 
-    assert [p.id for p in popular_memes(candidates, week)] == ["P8", "P7"]
-    assert popular_memes([], week) == []
-    with patch("unhook.digest_service.MAX_MEMES", 1):
-        assert [p.id for p in popular_memes(candidates, week)] == ["P8"]
+    path = DigestEpubBuilder().build(digest, {}, tmp_path / "d.epub")
+
+    _, chapters = _read_book(path)
+    # ebooklib may indent short chapters; compare without that whitespace.
+    research, news = (
+        re.sub(r">\s+<", "><", chapters[name])
+        for name in ("research.xhtml", "news.xhtml")
+    )
+    assert "example.org/report.pdf</a></strong></p></div>" in research
+    assert "<h2>Research posts</h2>" not in research
+    assert "example.org/report.pdf</a></li>" in news
 
 
 def test_empty_digest_has_only_an_overview(tmp_path):
@@ -314,7 +368,7 @@ def test_discussion_without_title_and_missing_images(tmp_path):
     digest = Digest(
         window=WINDOW,
         discussions=[DiscussionEntry(thread=thread, title="", summary="Short.")],
-        memes=[lonely],
+        research_posts=[lonely],
     )
 
     path = DigestEpubBuilder().build(digest, {}, tmp_path / "d.epub")
@@ -322,7 +376,7 @@ def test_discussion_without_title_and_missing_images(tmp_path):
     _, chapters = _read_book(path)
     assert "<h2>Started by Rita</h2>" in chapters["discussions.xhtml"]
     assert 'class="reply depth-5"' in chapters["discussions.xhtml"]
-    assert "<img" not in chapters["memes.xhtml"]
+    assert "<img" not in chapters["research.xhtml"]
 
 
 def test_names_lists_and_truncates():

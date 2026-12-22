@@ -184,10 +184,11 @@ def bsky_digest(
 ) -> None:
     """Summarise your Bluesky timeline into a sectioned weekly digest EPUB.
 
-    One Gemini call clusters the week's posts into topics, picks shared
-    links worth reading (with who shared them and how they reacted),
-    in-depth conversations, AI/ML workflow posts and memes. Conversations
-    and posts are reprinted from Bluesky's data, never from the model.
+    One Gemini call sorts the week's posts on AI and research into topics,
+    and picks papers and research posts, in-depth conversations, AI/ML
+    workflow posts and news articles, each link with who shared it and what
+    they said. Conversations and posts are reprinted from Bluesky's data,
+    never from the model.
 
     Requires BLUESKY_HANDLE, BLUESKY_APP_PASSWORD and GEMINI_API_KEY.
     """

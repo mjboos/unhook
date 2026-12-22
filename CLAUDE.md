@@ -8,7 +8,7 @@ Unhook is a tool designed to help users reclaim their attention from social medi
 
 1. **Feed fetching**: Fetch Bluesky timeline or author feed posts, with self-thread detection and consolidation, and save to parquet files
 2. **EPUB creation**: Filter posts by length, deduplicate, handle reposts and quoted posts, download and compress images, and export as EPUB
-3. **Weekly Bluesky digest**: One Gemini call clusters a week of timeline posts into topics with summaries, picks shared links (with sharers and their reactions), in-depth conversations, AI/ML workflow posts and memes; `bsky-digest` builds a sectioned EPUB from the answer. This replaced the plain Bluesky EPUB in the scheduled workflow
+3. **Weekly Bluesky digest**: One Gemini call sorts a week of timeline posts on AI and research into topics with short summaries, and picks papers and research posts, in-depth conversations, AI/ML workflow posts and news articles (links with their sharers and one sentence on what they said, if anything); `bsky-digest` builds a sectioned EPUB from the answer. This replaced the plain Bluesky EPUB in the scheduled workflow
 4. **Newsletter digests**: Fetch newsletters from a Gmail label and export as EPUB (`gmail-to-kindle`) — this is the scheduled path. A Substack JSON API path (`substack-to-kindle`) exists for manual use, but cannot be scheduled on GitHub Actions: Cloudflare returns 403 for every `*.substack.com` publication from runner IPs
 5. **Kindle delivery**: Scheduled GitHub Actions workflows email EPUBs to a Kindle address (weekly for the Bluesky digest, four times a week for newsletters)
 
@@ -85,11 +85,18 @@ The window uses the same fixed-anchor tiling as the newsletter digest
 
 The model never reproduces content. Every post, link and conversation gets
 a short ID (`P12`, `L3`, `T2`); the model answers with a `DigestPlan` that
-cites IDs and adds only the texts it must write (cluster summaries, what a
-link is and how its sharers reacted, discussion titles and summaries).
-`clean_plan` drops IDs the model invented. Names, quotes, links and full
-conversations in the EPUB come from Bluesky's data. Memes are the model's
-picks that also beat `MEME_LIKES_QUANTILE` of the week's likes.
+cites IDs and adds only the texts it must write, kept short on purpose:
+topic summaries of a sentence or two, one sentence on what a link's sharers
+said about it (empty if nothing), discussion titles and one-sentence
+summaries. A link's description is the site's own blurb, shown for papers
+only. `clean_plan` drops IDs the model invented and places each link once,
+papers first. Names, quotes, links and full conversations in the EPUB come
+from Bluesky's data.
+
+The digest focuses on AI and on research. Sections: topics (with blog
+posts, essays and tools), papers and research (papers, then research
+posts reprinted in full), discussions, AI/ML workflow posts, and news
+articles at one line each. Jokes, memes and personal posts are left out.
 
 Conversations are fetched in full with `get_post_thread`, because the
 timeline only shows replies from people you follow. Candidates are window
@@ -249,8 +256,8 @@ uv run tox -e pre-commit
   - `epub_service.py`: Orchestrates feed fetching, image downloading/compression, repost handling, and EPUB export
   - `digest_collect.py`: Bluesky digest inputs: posts with IDs (reposts merged, self-threads folded in), shared links grouped by normalised URL (link cards, text links and quoted posts), and full conversations from `get_post_thread`
   - `digest_llm.py`: The single Gemini call (`google-genai`, structured output into the `DigestPlan` pydantic schema), the prompt, and `clean_plan`
-  - `digest_epub.py`: Sectioned digest EPUB (overview, topics, discussions, AI/ML workflows, memes)
-  - `digest_service.py`: Digest orchestration, meme filtering by likes, size fallback, run report
+  - `digest_epub.py`: Sectioned digest EPUB (overview, topics, papers and research, discussions, AI/ML workflows, news)
+  - `digest_service.py`: Digest orchestration, size fallback, run report
   - `gmail_service.py`: Gmail IMAP client for fetching emails by label, filtered to an exact `Window` (IMAP `SINCE` is only date-granular, so it serves as a coarse prefilter)
   - `window.py`: Digest windows that tile the calendar from a fixed anchor, so a stateless digest neither repeats nor skips content
   - `email_content.py`: Email content parsing (HTML/text bodies, inline images, external image extraction)
@@ -264,7 +271,7 @@ uv run tox -e pre-commit
   - `test.yml`: Runs tests and pre-commit on push/PR to main (Ubuntu + Windows, Python 3.12)
   - `integration.yml`: Manual dispatch for Bluesky integration test with EPUB export
   - `kindle.yml`: Weekly Bluesky digest to Kindle, Monday 18:00 UTC, the boundary of the 168-hour digest window. Needs the `GAPI` secret (passed to the CLI as `GEMINI_API_KEY`); an optional `GEMINI_MODEL` repository variable overrides the model. A failed run can be re-dispatched any time before the next Monday and rebuilds the same week
-  - `bsky-digest-test.yml`: Test run of the Bluesky digest on real data. Runs on a push to any branch but `main` that changes the workflow file itself (dispatch only works for files on `main`), and emails the EPUB and `report.json` to the sender's own address. The repository is public, so results are mailed, never uploaded as artifacts, and the log shows only counts and token usage
+  - `bsky-digest-test.yml`: Test run of the Bluesky digest on real data. Runs on a push to any branch but `main` that changes the workflow file itself or the digest prompt, `digest_llm.py` (dispatch only works for files on `main`), and emails the EPUB and `report.json` to the sender's own address. The repository is public, so results are mailed, never uploaded as artifacts, and the log shows only counts and token usage
   - `gmail-kindle.yml`: Newsletter EPUB to Kindle from a Gmail label. The scheduled newsletter path. Its four cron entries (Monday 18:00, Wednesday 12:00, Friday 06:00 and Sunday 00:00 UTC) are exactly 42 hours apart all the way round the week, matching `WINDOW_HOURS`, so the digest windows tile the week without overlap or gaps. Change one and you must change the others; a `concurrency` group keeps a manual dispatch from racing the cron
   - `substack-kindle.yml`: Substack API EPUB to Kindle, **manual dispatch only**. Cloudflare returns 403 for every `*.substack.com` publication from GitHub-hosted runner IPs, which silently dropped 68 of 104 publications. Measured from a runner: no client-side mitigation changes this — not cipher ordering, browser headers, Chrome TLS/HTTP2 impersonation via `curl_cffi`, nor the RSS feed, which is challenged identically. Custom-domain publications (~34 of the list) are served from their own Cloudflare zones and still work, so dispatch remains useful for those. The run writes a per-publication report, prints it to the job summary, and fails when fewer than `MIN_REACHED_FRACTION` of publications were reachable. `SINCE_DAYS` must match the cadence — the pipeline keeps no record of what it already sent, so a wider window re-sends posts
 - `.env`: Credentials (not committed to git)

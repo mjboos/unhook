@@ -4,9 +4,10 @@ name: Bluesky digest test run
 # report, to the sender's own inbox rather than the Kindle, to try a change
 # on real data before it is merged.
 #
-# It runs when this file changes on any branch but main, because "Run
-# workflow" only offers workflow files that are already on main. Edit the
-# file (for example SINCE_DAYS below) and push to run it again.
+# It runs when this file or the digest prompt (digest_llm.py) changes on
+# any branch but main, because "Run workflow" only offers workflow files
+# that are already on main. To run it again without a prompt change, edit
+# this file (for example SINCE_DAYS below) and push.
 #
 # The repository is public: anyone can read this job's log and download its
 # artifacts. So the EPUB and report are mailed, never uploaded, and the log
@@ -17,6 +18,7 @@ on:
       - main
     paths:
       - .github/workflows/bsky-digest-test.yml
+      - src/unhook/digest_llm.py
   workflow_dispatch:
     inputs:
       since_days:

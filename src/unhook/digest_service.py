@@ -37,6 +37,7 @@ from unhook.digest_epub import (
 )
 from unhook.digest_llm import (
     DigestPlan,
+    LinkPick,
     Summarizer,
     TokenUsage,
     build_prompt,
@@ -48,11 +49,6 @@ from unhook.gmail_epub_service import MAX_EPUB_BYTES
 from unhook.window import Window
 
 logger = logging.getLogger(__name__)
-
-# A meme must have more likes than this share of the week's posts: the
-# model judges what is funny, the timeline judges what landed.
-MEME_LIKES_QUANTILE = 0.75
-MAX_MEMES = 20
 
 
 @dataclass
@@ -94,12 +90,15 @@ class DigestResult:
                 f"{self.usage.thinking_tokens:,} thinking tokens"
             )
         if self.plan is not None:
+            plan = self.plan
             lines.append(
-                f"Digest: {len(self.plan.clusters)} topics, "
-                f"{sum(len(c.links) for c in self.plan.clusters)} links, "
-                f"{len(self.plan.discussions)} discussions, "
-                f"{len(self.plan.workflow_post_ids)} workflow posts, "
-                f"{len(self.plan.meme_post_ids)} memes"
+                f"Digest: {len(plan.clusters)} topics, "
+                f"{sum(len(c.links) for c in plan.clusters)} links, "
+                f"{len(plan.papers)} papers, "
+                f"{len(plan.research_post_ids)} research posts, "
+                f"{len(plan.discussions)} discussions, "
+                f"{len(plan.workflow_post_ids)} workflow posts, "
+                f"{len(plan.news)} news articles"
             )
         return lines
 
@@ -195,7 +194,6 @@ async def export_bsky_digest(
         window,
         covers_from=result.posts[0].created_at if result.limit_reached else None,
     )
-    result.plan.meme_post_ids = [post.id for post in digest.memes]
     image_urls = digest.image_urls()
     images = await download_images(image_urls) if image_urls else {}
 
@@ -234,20 +232,25 @@ def assemble_digest(
     links_by_id = {link.id: link for link in links}
     threads_by_id = {thread.id: thread for thread in threads}
 
+    def link_entries(picks: list[LinkPick]) -> list[LinkEntry]:
+        return [
+            LinkEntry(
+                link=links_by_id[pick.link_id],
+                comment=pick.comment,
+                sharers=link_sharers(links_by_id[pick.link_id], posts_by_id),
+            )
+            for pick in picks
+        ]
+
+    def by_time(ids: list[str]) -> list[DigestPost]:
+        return sorted((posts_by_id[i] for i in ids), key=lambda post: post.created_at)
+
     clusters = [
         ClusterEntry(
             title=cluster.title,
             summary=cluster.summary,
             voices=_authors(posts_by_id[i] for i in cluster.post_ids),
-            links=[
-                LinkEntry(
-                    link=links_by_id[pick.link_id],
-                    summary=pick.summary,
-                    sentiment=pick.sentiment,
-                    sharers=link_sharers(links_by_id[pick.link_id], posts_by_id),
-                )
-                for pick in cluster.links
-            ],
+            links=link_entries(cluster.links),
         )
         for cluster in plan.clusters
     ]
@@ -257,32 +260,17 @@ def assemble_digest(
         )
         for pick in plan.discussions
     ]
-    workflow_posts = sorted(
-        (posts_by_id[i] for i in plan.workflow_post_ids),
-        key=lambda post: post.created_at,
-    )
-    memes = popular_memes([posts_by_id[i] for i in plan.meme_post_ids], posts)
 
     return Digest(
         window=window,
         clusters=clusters,
+        papers=link_entries(plan.papers),
+        research_posts=by_time(plan.research_post_ids),
         discussions=discussions,
-        workflow_posts=workflow_posts,
-        memes=memes,
+        workflow_posts=by_time(plan.workflow_post_ids),
+        news=link_entries(plan.news),
         covers_from=covers_from,
     )
-
-
-def popular_memes(
-    candidates: list[DigestPost], all_posts: list[DigestPost]
-) -> list[DigestPost]:
-    """Keep the model's meme picks that were also liked, most-liked first."""
-    if not candidates:
-        return []
-    likes = sorted(post.likes for post in all_posts)
-    threshold = likes[int(MEME_LIKES_QUANTILE * (len(likes) - 1))]
-    popular = [post for post in candidates if post.likes >= threshold]
-    return sorted(popular, key=lambda post: post.likes, reverse=True)[:MAX_MEMES]
 
 
 def _authors(posts) -> list[Person]:
@@ -297,5 +285,4 @@ __all__ = [
     "DigestResult",
     "assemble_digest",
     "export_bsky_digest",
-    "popular_memes",
 ]

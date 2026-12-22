@@ -52,6 +52,13 @@ def week():
         likes=40,
         embed=link_card("https://example.com/p", "Why p-values mislead", "On NHST"),
     )
+    paper = post_view(
+        "paper",
+        "pat",
+        "New preprint",
+        hours=15,
+        embed=link_card("https://arxiv.org/abs/2611.01234", "Shrinkage priors"),
+    )
     meme = post_view("meme", "dan", "", hours=5, likes=900, embed=images("https://i/1"))
     clip = post_view("clip", "erin", "lol", hours=4, embed=video("https://i/t.jpg"))
     long_post = post_view("long", "carol", "x" * 300, hours=3)
@@ -59,6 +66,7 @@ def week():
         item(root),
         item(sharer),
         item(sharer, reposted_by="hank"),
+        item(paper),
         item(meme),
         item(clip),
         item(long_post),
@@ -95,45 +103,79 @@ def test_build_prompt_lists_posts_links_and_threads(week):
     assert "  - @bob.bsky.social (4 likes): No, but priors matter" in prompt
 
 
+def _plan(**fields) -> DigestPlan:
+    empty = {
+        "clusters": [],
+        "papers": [],
+        "research_post_ids": [],
+        "discussions": [],
+        "workflow_post_ids": [],
+        "news": [],
+    }
+    return DigestPlan(**(empty | fields))
+
+
 def test_clean_plan_drops_unknown_and_duplicate_ids(week):
     """It keeps only real IDs, each link once, and no double reprints."""
     posts, links, threads = week
-    plan = DigestPlan(
+    assert [link.url for link in links] == [
+        "https://example.com/p",
+        "https://arxiv.org/abs/2611.01234",
+    ]
+    plan = _plan(
         clusters=[
             Cluster(
                 title="Stats",
                 summary="P-values again.",
                 post_ids=["p2", "[P1]", "P99", "P2"],
                 links=[
-                    LinkPick(link_id="l1", summary="An essay.", sentiment="Liked."),
-                    LinkPick(link_id="L7", summary="?", sentiment="?"),
+                    LinkPick(link_id="l1", comment="  Alice liked it. "),
+                    LinkPick(link_id="L2", comment="Also listed as a paper."),
+                    LinkPick(link_id="L7", comment="?"),
                 ],
             ),
             Cluster(
                 title="Repeat",
                 summary="",
                 post_ids=[],
-                links=[LinkPick(link_id="L1", summary="dup", sentiment="dup")],
+                links=[LinkPick(link_id="L1", comment="dup")],
             ),
         ],
+        papers=[LinkPick(link_id="[L2]", comment="")],
+        research_post_ids=["P3", "P1", "P6", "P42"],
         discussions=[
             DiscussionPick(thread_id="t1", title="A/B", summary="Priors."),
             DiscussionPick(thread_id="T1", title="dup", summary="dup"),
             DiscussionPick(thread_id="T9", title="?", summary="?"),
         ],
-        workflow_post_ids=["P1", "P5"],
-        meme_post_ids=["P3", "P5", "P42"],
+        workflow_post_ids=["P1", "P6"],
+        news=[
+            LinkPick(link_id="L1", comment="dup"),
+            LinkPick(link_id="L9", comment=""),
+        ],
     )
 
     cleaned = clean_plan(plan, posts, links, threads)
 
     assert len(cleaned.clusters) == 1
     assert cleaned.clusters[0].post_ids == ["P2", "P1"]
-    assert [pick.link_id for pick in cleaned.clusters[0].links] == ["L1"]
+    # The paper stays with the papers; the essay with its topic, once.
+    assert [(p.link_id, p.comment) for p in cleaned.clusters[0].links] == [
+        ("L1", "Alice liked it.")
+    ]
+    assert [pick.link_id for pick in cleaned.papers] == ["L2"]
+    assert cleaned.news == []
     assert [(d.thread_id, d.title) for d in cleaned.discussions] == [("T1", "A/B")]
-    # P1 is reprinted with its conversation; P5 is already a workflow post.
-    assert cleaned.workflow_post_ids == ["P5"]
-    assert cleaned.meme_post_ids == ["P3"]
+    # P1 is reprinted with its conversation; P6 is already a workflow post.
+    assert cleaned.workflow_post_ids == ["P6"]
+    assert cleaned.research_post_ids == ["P3"]
+
+
+def test_system_instruction_asks_for_research_and_no_memes():
+    """The reader's priorities, as the prompt states them."""
+    assert "Papers and research" in SYSTEM_INSTRUCTION
+    assert "Leave out jokes and memes" in SYSTEM_INSTRUCTION
+    assert "Leave it empty when they shared it without saying" in SYSTEM_INSTRUCTION
 
 
 def _response(text, finish_reason="STOP", usage=True):
@@ -155,9 +197,7 @@ def _response(text, finish_reason="STOP", usage=True):
 
 def test_gemini_summarizer_parses_structured_output():
     """It requests the plan schema and returns the parsed plan with usage."""
-    plan = DigestPlan(
-        clusters=[], discussions=[], workflow_post_ids=["P1"], meme_post_ids=[]
-    )
+    plan = _plan(workflow_post_ids=["P1"])
     client = MagicMock()
     client.models.generate_content.return_value = _response(plan.model_dump_json())
 
@@ -177,9 +217,7 @@ def test_gemini_summarizer_parses_structured_output():
 
 def test_gemini_summarizer_without_usage_metadata():
     """Missing usage metadata counts as zero tokens."""
-    plan = DigestPlan(
-        clusters=[], discussions=[], workflow_post_ids=[], meme_post_ids=[]
-    )
+    plan = _plan()
     client = MagicMock()
     client.models.generate_content.return_value = _response(
         plan.model_dump_json(), usage=False

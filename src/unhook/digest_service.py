@@ -60,6 +60,8 @@ class DigestResult:
     """What a run collected and produced, for the log and ``--report-json``."""
 
     window: Window
+    fetched: int = 0
+    limit: int = 0
     posts: list[DigestPost] = field(default_factory=list)
     links: list[SharedLink] = field(default_factory=list)
     threads: list[Thread] = field(default_factory=list)
@@ -71,9 +73,15 @@ class DigestResult:
 
     def summary_lines(self) -> list[str]:
         lines = [
-            f"Collected {len(self.posts)} posts, {len(self.links)} shared links "
+            f"Fetched {self.fetched:,} timeline items; collected "
+            f"{len(self.posts)} posts, {len(self.links)} shared links "
             f"and {len(self.threads)} conversations"
         ]
+        if self.limit and self.fetched >= self.limit:
+            lines.append(
+                f"Reached the --limit of {self.limit:,}: the start of the "
+                "window may be missing. Raise --limit to cover all of it."
+            )
         if self.usage is not None:
             lines.append(
                 f"{self.model}: {self.usage.prompt_tokens:,} prompt tokens, "
@@ -144,8 +152,15 @@ async def export_bsky_digest(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     client = client or create_client()
-    items = fetch_feed_posts(limit=limit, since=window.start, client=client)
-    result = DigestResult(window=window, posts=collect_posts(items, window))
+    items = fetch_feed_posts(
+        limit=limit, since=window.start, until=window.end, client=client
+    )
+    result = DigestResult(
+        window=window,
+        fetched=len(items),
+        limit=limit,
+        posts=collect_posts(items, window),
+    )
     if not result.posts:
         return result
 

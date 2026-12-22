@@ -641,3 +641,19 @@ class TestFilterTopLevelPosts:
         ]
         result = _filter_top_level_posts(posts)
         assert len(result) == 2
+
+
+@pytest.mark.asyncio
+async def test_download_images_follows_redirects():
+    """Video thumbnails redirect to Bluesky's CDN, so redirects are followed."""
+    from unittest.mock import patch
+
+    from unhook.epub_service import download_images
+
+    with patch("unhook.epub_service.httpx.AsyncClient") as client_class:
+        client_class.return_value.__aenter__.return_value.get = AsyncMock(
+            side_effect=RuntimeError("offline")
+        )
+        assert await download_images(["https://video.bsky.app/x/thumbnail.jpg"]) == {}
+
+    client_class.assert_called_once_with(follow_redirects=True)

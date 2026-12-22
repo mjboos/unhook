@@ -72,7 +72,8 @@ async def download_images(urls: list[str]) -> dict[str, tuple[bytes, str]]:
     """Download images and return mapping of URL to ``(bytes, media_type)``."""
 
     results: dict[str, tuple[bytes, str]] = {}
-    async with httpx.AsyncClient() as client:
+    # Bluesky serves video thumbnails behind a redirect to its CDN.
+    async with httpx.AsyncClient(follow_redirects=True) as client:
         for url in {u for u in urls if u}:
             content = await _download_image(client, url)
             if content:

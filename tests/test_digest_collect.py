@@ -6,6 +6,7 @@ import pytest
 
 from tests.digest_factories import (
     WINDOW,
+    gallery,
     images,
     item,
     link_card,
@@ -220,8 +221,13 @@ def test_collect_posts_extracts_images_and_video_thumbnails():
         "i", "alice", "pic", embed=images("https://cdn/a.jpg", alt="a cat")
     )
     filmed = post_view("v", "bob", "clip", embed=video("https://cdn/t.jpg", "a dance"))
+    swiped = post_view(
+        "g", "carol", "set", embed=gallery("https://cdn/g1.jpg", "https://cdn/g2.jpg")
+    )
 
-    first, second = collect_posts([item(pictured), item(filmed)], WINDOW)
+    first, second, third = collect_posts(
+        [item(pictured), item(filmed), item(swiped)], WINDOW
+    )
 
     assert [(i.url, i.alt, i.is_video) for i in first.images] == [
         ("https://cdn/a.jpg", "a cat", False)
@@ -229,6 +235,7 @@ def test_collect_posts_extracts_images_and_video_thumbnails():
     assert [(i.url, i.alt, i.is_video) for i in second.images] == [
         ("https://cdn/t.jpg", "a dance", True)
     ]
+    assert [i.url for i in third.images] == ["https://cdn/g1.jpg", "https://cdn/g2.jpg"]
 
 
 def test_group_links_orders_by_shares_and_names_sharers():

@@ -152,3 +152,17 @@ def not_found(uri: str = "at://did:plc:gone/app.bsky.feed.post/x"):
 
 def thread_response(node) -> m.AppBskyFeedGetPostThread.Response:
     return m.AppBskyFeedGetPostThread.Response(thread=node)
+
+
+def gallery(*urls: str, alt: str = ""):
+    return m.AppBskyEmbedGallery.View(
+        items=[
+            m.AppBskyEmbedGallery.ViewImage(
+                fullsize=url,
+                thumbnail=f"{url}?thumb",
+                alt=alt,
+                aspect_ratio=m.AppBskyEmbedDefs.AspectRatio(width=4, height=3),
+            )
+            for url in urls
+        ]
+    )

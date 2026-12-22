@@ -514,18 +514,21 @@ def _externals(embed: object) -> Iterator[dict]:
 
 
 def _images(embed: object) -> list[ImageRef]:
-    """Images in an embed; a video contributes its thumbnail."""
+    """Images in an embed; a video contributes its thumbnail.
+
+    Covers image embeds (``images``), galleries (``items``, whose entries
+    name their preview ``thumbnail`` rather than ``thumb``), videos, and the
+    media half of a quote-with-media.
+    """
     if not isinstance(embed, dict):
         return []
     images: list[ImageRef] = []
-    for image in embed.get("images") or []:
-        if isinstance(image, dict) and (image.get("fullsize") or image.get("thumb")):
-            images.append(
-                ImageRef(
-                    url=image.get("fullsize") or image["thumb"],
-                    alt=(image.get("alt") or "").strip(),
-                )
-            )
+    for image in [*(embed.get("images") or []), *(embed.get("items") or [])]:
+        if not isinstance(image, dict):
+            continue
+        url = image.get("fullsize") or image.get("thumb") or image.get("thumbnail")
+        if url:
+            images.append(ImageRef(url=url, alt=(image.get("alt") or "").strip()))
     if isinstance(embed.get("thumbnail"), str) and "playlist" in embed:
         images.append(
             ImageRef(

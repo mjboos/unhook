@@ -401,3 +401,22 @@ def test_create_client_logs_in(mock_env_vars):
 
     client.login.assert_called_once_with("test.bsky.social", "test-password")
     assert client is client_class.return_value
+
+
+def test_fetch_feed_posts_until_skips_later_posts_without_counting(mock_env_vars):
+    """Posts after ``until`` are paged past and don't use up the limit."""
+    until = datetime(2026, 11, 30, 18, tzinfo=UTC)
+    later = [make_post_mock(i, f"later {i}", "2026-12-01T09:00:00Z") for i in range(3)]
+    inside = [make_post_mock(9, "inside", "2026-11-30T12:00:00Z")]
+    client = MagicMock()
+    client.get_timeline.side_effect = [
+        MagicMock(feed=later, cursor="next"),
+        MagicMock(feed=inside, cursor=None),
+    ]
+
+    posts = fetch_feed_posts(
+        limit=2, since=until - timedelta(days=7), until=until, client=client
+    )
+
+    assert [p["post"]["record"]["text"] for p in posts] == ["inside"]
+    assert client.get_timeline.call_count == 2

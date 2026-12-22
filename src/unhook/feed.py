@@ -185,6 +185,7 @@ def fetch_feed_posts(
     feed: str = "timeline",
     since: datetime | None = None,
     client: Client | None = None,
+    until: datetime | None = None,
 ) -> list[dict]:
     """
     Fetch the most recent posts from the authenticated user's Bluesky timeline.
@@ -200,6 +201,9 @@ def fetch_feed_posts(
         since: Exact cutoff; overrides ``since_days``, which only counts whole
             calendar days.
         client: An already logged-in client to reuse (default: log in anew).
+        until: Skip posts created at or after this moment. They are paged
+            past without counting towards ``limit``, so that a digest of a
+            closed window isn't crowded out by posts that came after it.
 
     Returns:
         List of post dictionaries from the timeline
@@ -249,16 +253,19 @@ def fetch_feed_posts(
             post_dict = item.model_dump()
 
             # Check if post is within date range
-            if cutoff is not None:
+            created_at = None
+            if cutoff is not None or until is not None:
                 created_at_str = (
                     post_dict.get("post", {}).get("record", {}).get("created_at")
                 )
                 if created_at_str:
                     created_at = parse_timestamp(created_at_str)
-                    if created_at < cutoff:
-                        continue
+            if cutoff is not None and created_at is not None and created_at < cutoff:
+                continue
 
             page_has_recent = True
+            if until is not None and created_at is not None and created_at >= until:
+                continue
             all_posts.append(post_dict)
 
             if len(all_posts) >= limit:

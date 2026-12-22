@@ -150,13 +150,16 @@ async def test_export_bsky_digest_builds_sectioned_epub(tmp_path, timeline):
             tmp_path, WINDOW, summarizer, client=client, limit=50
         )
 
-    fetch.assert_called_once_with(limit=50, since=WINDOW.start, client=client)
+    fetch.assert_called_once_with(
+        limit=50, since=WINDOW.start, until=WINDOW.end, client=client
+    )
     assert len(summarizer.prompts) == 1
     assert result.output_path.exists()
     # Erin's unliked joke is not a meme; the rest sort by likes.
     assert result.plan.meme_post_ids == ["P4", "P6"]
     assert result.summary_lines() == [
-        "Collected 6 posts, 1 shared links and 1 conversations",
+        "Fetched 7 timeline items; collected 6 posts, 1 shared links "
+        "and 1 conversations",
         "gemini-test: 1,000 prompt tokens, 200 output tokens, 50 thinking tokens",
         "Digest: 1 topics, 1 links, 1 discussions, 1 workflow posts, 2 memes",
     ]
@@ -229,7 +232,8 @@ async def test_export_bsky_digest_dry_run_writes_prompt(tmp_path, timeline):
     assert result.prompt_path == tmp_path / "dry-prompt.txt"
     assert "[T1]" in result.prompt_path.read_text()
     assert result.summary_lines() == [
-        "Collected 6 posts, 1 shared links and 1 conversations"
+        "Fetched 7 timeline items; collected 6 posts, 1 shared links "
+        "and 1 conversations"
     ]
     assert result.to_dict()["plan"] is None
 
@@ -331,3 +335,16 @@ def test_reply_to_factory_parent_defaults_to_root():
     """Guard for the factory used in these tests."""
     root = post_view("r", "rita", "root")
     assert reply_to(root).parent.uri == root.uri
+
+
+@pytest.mark.asyncio
+async def test_export_bsky_digest_warns_when_limit_reached(tmp_path, timeline):
+    """Filling the limit says the start of the window may be missing."""
+    items, client = timeline
+
+    with patch("unhook.digest_service.fetch_feed_posts", return_value=items):
+        result = await export_bsky_digest(
+            tmp_path, WINDOW, None, client=client, limit=7
+        )
+
+    assert "Reached the --limit of 7" in result.summary_lines()[1]

@@ -641,3 +641,8 @@ def test_bsky_digest_reads_model_from_dotenv(
 
     assert result.exit_code == 0, result.output
     summarizer_class.assert_called_once_with(model="gemini-from-dotenv")
+
+
+def test_tracebacks_hide_local_variables():
+    """Tracebacks in public Actions logs must not print local variables."""
+    assert app.pretty_exceptions_show_locals is False

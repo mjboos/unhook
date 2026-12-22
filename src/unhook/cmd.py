@@ -28,7 +28,9 @@ from unhook.window import (
     trailing_window,
 )
 
-app = typer.Typer()
+# No local variables in tracebacks: they land in public Actions logs, and
+# would print timeline posts or credentials there.
+app = typer.Typer(pretty_exceptions_show_locals=False)
 
 
 @app.command()

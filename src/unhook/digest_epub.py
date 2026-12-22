@@ -47,8 +47,8 @@ CSS = """\
 @dataclass
 class LinkEntry:
     link: SharedLink
-    # What the people who shared it said about it; empty if nothing.
-    comment: str
+    # What the people who shared it think of it; empty if they didn't say.
+    reaction: str
     sharers: list[Person]
 
 
@@ -254,10 +254,10 @@ def _news_html(news: list[LinkEntry]) -> str:
             if part
         )
         details = f' <span class="meta">{meta}</span>' if meta else ""
-        comment = f" {escape(entry.comment)}" if entry.comment else ""
+        reaction = f" {escape(entry.reaction)}" if entry.reaction else ""
         items.append(
             f'<li><a href="{escape(link.url)}">{escape(link.display_title)}</a>'
-            f"{details}{comment}</li>"
+            f"{details}{reaction}</li>"
         )
     return f'<h1>In the news</h1><ul class="news">{"".join(items)}</ul>'
 
@@ -277,8 +277,8 @@ def _link_html(entry: LinkEntry, with_description: bool = False) -> str:
             f'<p class="meta">{escape(_clip(link.description, MAX_DESCRIPTION_CHARS))}'
             "</p>"
         )
-    if entry.comment:
-        parts.append(f"<p>{escape(entry.comment)}</p>")
+    if entry.reaction:
+        parts.append(f"<p>{escape(entry.reaction)}</p>")
     if entry.sharers:
         parts.append(f'<p class="meta">Shared by {_names(entry.sharers)}</p>')
     parts.append("</div>")

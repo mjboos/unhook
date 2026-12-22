@@ -26,6 +26,7 @@ from unhook.digest_collect import (
     fetch_threads,
     flatten_thread,
     group_links,
+    link_kind,
     link_sharers,
     normalize_url,
     post_web_url,
@@ -48,6 +49,10 @@ from unhook.digest_collect import (
         (
             "https://nytimes.com/2026/a.html?smid=nytcore",
             "https://nytimes.com/2026/a.html",
+        ),
+        (
+            "https://vanityfair.com/story/a?srsltid=AY6E",
+            "https://vanityfair.com/story/a",
         ),
         # Substack share links name the sharer; custom domains too.
         (
@@ -76,6 +81,29 @@ from unhook.digest_collect import (
 def test_normalize_url(raw, expected):
     """It canonicalises shared URLs and drops links that aren't reading."""
     assert normalize_url(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "kind"),
+    [
+        ("https://nytimes.com/2026/12/21/business/a.html", "news"),
+        ("https://amp.theguardian.com/technology/x", "news"),
+        ("https://science.org/content/article/we-age-in-bursts", "news"),
+        ("https://nature.com/articles/d41586-026-01234-5", "news"),
+        ("https://arxiv.org/abs/2612.15100", "paper"),
+        ("https://papers.ssrn.com/sol3/papers.cfm?abstract_id=1", "paper"),
+        ("https://science.org/doi/10.1126/science.abc", "paper"),
+        ("https://nature.com/articles/s41586-023-06647-8", "paper"),
+        ("https://nber.org/papers/w36135", "paper"),
+        ("https://nber.org/news/something", None),
+        ("https://notnytimes.com/a", None),
+        ("https://xkcd.com/3338", None),
+    ],
+)
+def test_link_kind(url, kind):
+    """Papers and news coverage are told apart by their site."""
+    assert link_kind(url) == kind
+    assert SharedLink(id="L1", url=url).kind == kind
 
 
 def test_post_web_url():
@@ -233,6 +261,27 @@ def test_collect_posts_keeps_first_card_title_and_ignores_gifs():
         ("https://blog.example.com", "The Blog", "About things")
     ]
     assert posts[1].links == []
+
+
+def test_collect_posts_drops_githubs_placeholder_description():
+    """GitHub's card text for repositories without a description says nothing."""
+    post = post_view(
+        "p",
+        "alice",
+        "neat",
+        embed=link_card(
+            "https://github.com/openai/math",
+            "openai/math",
+            "Contribute to openai/math development by creating an account on GitHub.",
+        ),
+    )
+
+    (collected,) = collect_posts([item(post)], WINDOW)
+
+    assert (collected.links[0].title, collected.links[0].description) == (
+        "openai/math",
+        "",
+    )
 
 
 def test_collect_posts_extracts_images_and_video_thumbnails():

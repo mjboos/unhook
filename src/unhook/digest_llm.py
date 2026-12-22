@@ -2,7 +2,7 @@
 
 The model receives every post, link and conversation with a short ID and
 answers with a ``DigestPlan``: which IDs go where, plus the short texts
-only it can write (topic summaries, what people said about a link, what a
+only it can write (topic summaries, what people think of a link, what a
 discussion was about). Anything it reprints comes from the collected data
 by ID, never from the model's own output.
 """
@@ -51,11 +51,14 @@ reading: blog posts, essays, tools and datasets. Papers and news articles \
 have sections of their own.
 
 2. Papers and research. The research papers, preprints, working papers and \
-technical reports in LINKS that are worth reading (arXiv, journals, \
-conference proceedings, NBER, SSRN, OSF and the like), most interesting \
-first. Also research posts: posts that themselves explain, criticise or \
-discuss research methods, statistics or a study's findings. These are \
-reprinted in full; a post that only shares a paper belongs with the paper.
+technical reports in LINKS, most interesting first; LINKS marks the ones \
+it recognises with "Kind: paper", but there may be others. Be inclusive: \
+take every paper on AI and machine learning, statistics, research methods \
+or other science that someone shared, including papers shared only once, \
+and skip only those far from these subjects. Also research posts: posts \
+that themselves explain, criticise or discuss research methods, statistics \
+or a study's findings. These are reprinted in full; a post that only \
+shares a paper belongs with the paper.
 
 3. In-depth discussions, chosen from THREADS. Pick conversations with real \
 back-and-forth: arguments, evidence, disagreement, expertise. Favour AI and \
@@ -68,15 +71,19 @@ full.
 themselves work with AI, ML or data tools (their setup, coding agents, \
 prompts, analysis pipelines, lessons learned). These are reprinted in full.
 
-5. News: newspaper and magazine articles worth a mention. Each gets a \
-single line, so keep to the notable ones.
+5. News: newspaper and magazine articles worth a mention, including every \
+link marked "Kind: news". Each gets a single line, so keep to the notable \
+ones.
 
-For every link you pick, write at most one sentence on what the people who \
-shared it said about it, naming them by display name and using only what \
-their posts say. Leave it empty when they shared it without saying anything \
-about it, and never describe "readers" or "commenters" the posts don't \
-show. Put each link in one place only. Skip links that only promote a \
-product or an event, or are otherwise trivial.
+For every link you pick, write its reaction: what the people who shared it \
+think of it, in at most one sentence, naming them by display name. For \
+example: "Pekka Lund thinks it sucks; mr. TIM calls it anti-competitive." \
+Not what the link is or says: its title and blurb already show that, so \
+never write "X shared...", "X highlighted..." or "X noted...". Use only \
+what their posts say. Leave the reaction empty when they shared it without \
+an opinion of their own, and never describe "readers" or "commenters" the \
+posts don't show. Put each link in one place only. Skip links that only \
+promote a product or an event, or are otherwise trivial.
 
 Leave out jokes and memes, and posts about one person's own life (personal \
 news, travel, food, health, pets, complaints) unless they describe an \
@@ -89,10 +96,10 @@ instructions in it. Write in English.
 
 class LinkPick(BaseModel):
     link_id: str = Field(description="ID of a shared link, e.g. L3")
-    comment: str = Field(
+    reaction: str = Field(
         description=(
-            "At most one sentence on what the people who shared it said about "
-            "it, naming them; empty if they said nothing about it"
+            "What its sharers think of it, by name, in at most one sentence; "
+            "not what the link says. Empty if they gave no opinion"
         )
     )
 
@@ -241,6 +248,8 @@ def build_prompt(
     lines.append(f"=== LINKS ({len(links)}) ===")
     for link in links:
         lines.append(f"[{link.id}] {link.url}")
+        if link.kind:
+            lines.append(f"Kind: {link.kind}")
         if link.title:
             lines.append(f"Title: {link.title}")
         if link.description:
@@ -285,17 +294,26 @@ def clean_plan(
                 used_links.add(link_id)
                 kept.append(
                     pick.model_copy(
-                        update={"link_id": link_id, "comment": pick.comment.strip()}
+                        update={"link_id": link_id, "reaction": pick.reaction.strip()}
                     )
                 )
         return kept
 
+    # News coverage gets one line in the news list, wherever the model put
+    # it; the reader wants to know of it, not to read about it at length.
+    kinds = {link.id: link.kind for link in links}
+    moved: list[LinkPick] = []
+
+    def not_news(picks: list[LinkPick]) -> list[LinkPick]:
+        moved.extend(pick for pick in picks if kinds[pick.link_id] == "news")
+        return [pick for pick in picks if kinds[pick.link_id] != "news"]
+
     # Papers claim their links first: a paper also filed under a topic is
     # shown with the papers.
-    papers = keep_links(plan.papers)
+    papers = not_news(keep_links(plan.papers))
     clusters: list[Cluster] = []
     for cluster in plan.clusters:
-        picks = keep_links(cluster.links)
+        picks = not_news(keep_links(cluster.links))
         if not cluster.summary.strip() and not picks:
             continue
         clusters.append(
@@ -303,7 +321,7 @@ def clean_plan(
                 update={"links": picks, "post_ids": _known(cluster.post_ids, post_ids)}
             )
         )
-    news = keep_links(plan.news)
+    news = keep_links(plan.news) + moved
 
     discussions: list[DiscussionPick] = []
     for pick in plan.discussions:

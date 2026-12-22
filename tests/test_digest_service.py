@@ -139,16 +139,16 @@ class FakeSummarizer:
                     title="Statistics",
                     summary="People argued about p-values.",
                     post_ids=["P2", "P1"],
-                    links=[LinkPick(link_id="L1", comment="Alice called it great.")],
+                    links=[LinkPick(link_id="L1", reaction="Alice called it great.")],
                 )
             ],
-            papers=[LinkPick(link_id="L2", comment="")],
+            papers=[LinkPick(link_id="L2", reaction="")],
             research_post_ids=["P5"],
             discussions=[
                 DiscussionPick(thread_id="T1", title="A/B testing", summary="Priors.")
             ],
             workflow_post_ids=["P4"],
-            news=[LinkPick(link_id="L3", comment="Erin was pleased.")],
+            news=[LinkPick(link_id="L3", reaction="Erin was pleased.")],
         )
         return SummaryResult(
             plan=plan, usage=TokenUsage(1000, 200, 50), model="gemini-test"
@@ -242,7 +242,7 @@ async def test_export_bsky_digest_builds_sectioned_epub(tmp_path, timeline):
     assert report["posts"]["P1"]["created_at"].startswith("2026-11-")
     assert report["threads"]["T1"]["root_post"] == "P1"
     assert report["links"]["L1"]["posts"] == ["P2"]
-    assert report["plan"]["papers"] == [{"link_id": "L2", "comment": ""}]
+    assert report["plan"]["papers"] == [{"link_id": "L2", "reaction": ""}]
     assert report["usage"]["prompt_tokens"] == 1000
 
 
@@ -316,7 +316,7 @@ def _post(post_id: str, likes: int) -> DigestPost:
 def test_links_without_title_comment_or_sharers(tmp_path):
     """A bare link shows just its address, in full sections and in the news."""
     bare = SharedLink(id="L1", url="https://example.org/report.pdf")
-    entry = LinkEntry(link=bare, comment="", sharers=[])
+    entry = LinkEntry(link=bare, reaction="", sharers=[])
     digest = Digest(window=WINDOW, papers=[entry], news=[entry])
 
     path = DigestEpubBuilder().build(digest, {}, tmp_path / "d.epub")

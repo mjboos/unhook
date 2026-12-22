@@ -236,7 +236,7 @@ def assemble_digest(
         return [
             LinkEntry(
                 link=links_by_id[pick.link_id],
-                comment=pick.comment,
+                reaction=pick.reaction,
                 sharers=link_sharers(links_by_id[pick.link_id], posts_by_id),
             )
             for pick in picks

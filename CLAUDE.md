@@ -86,11 +86,15 @@ The window uses the same fixed-anchor tiling as the newsletter digest
 The model never reproduces content. Every post, link and conversation gets
 a short ID (`P12`, `L3`, `T2`); the model answers with a `DigestPlan` that
 cites IDs and adds only the texts it must write, kept short on purpose:
-topic summaries of a sentence or two, one sentence on what a link's sharers
-said about it (empty if nothing), discussion titles and one-sentence
-summaries. A link's description is the site's own blurb, shown for papers
-only. `clean_plan` drops IDs the model invented and places each link once,
-papers first. Names, quotes, links and full conversations in the EPUB come
+topic summaries of a sentence or two, a link's `reaction` (what its sharers
+think of it, in one sentence, never what it says; empty if they gave no
+opinion), discussion titles and one-sentence summaries. A link's
+description is the site's own blurb, shown for papers only. The prompt
+tags links whose site gives them away (`link_kind`: `NEWS_HOSTS`,
+`PAPER_HOSTS` and path rules) as `Kind: paper` or `Kind: news`.
+`clean_plan` drops IDs the model invented, places each link once, papers
+first, and moves news-outlet links into the news list wherever the model
+filed them. Names, quotes, links and full conversations in the EPUB come
 from Bluesky's data.
 
 The digest focuses on AI and on research. Sections: topics (with blog

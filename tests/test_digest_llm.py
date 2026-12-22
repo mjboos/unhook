@@ -16,7 +16,12 @@ from tests.digest_factories import (
     thread_response,
     video,
 )
-from unhook.digest_collect import collect_posts, fetch_threads, group_links
+from unhook.digest_collect import (
+    SharedLink,
+    collect_posts,
+    fetch_threads,
+    group_links,
+)
 from unhook.digest_llm import (
     MAX_POST_CHARS,
     SYSTEM_INSTRUCTION,
@@ -98,6 +103,7 @@ def test_build_prompt_lists_posts_links_and_threads(week):
     assert "Video: (no description)" in prompt
     assert "y" * (MAX_POST_CHARS - 3) + "..." in prompt
     assert "[L1] https://example.com/p\nTitle: Why p-values mislead" in prompt
+    assert "[L2] https://arxiv.org/abs/2611.01234\nKind: paper\nTitle:" in prompt
     assert "Description: On NHST\nShared in: P2" in prompt
     assert "[T1] 6 replies, started by Rita (post P1); showing 2 posts" in prompt
     assert "  - @bob.bsky.social (4 likes): No, but priors matter" in prompt
@@ -129,19 +135,19 @@ def test_clean_plan_drops_unknown_and_duplicate_ids(week):
                 summary="P-values again.",
                 post_ids=["p2", "[P1]", "P99", "P2"],
                 links=[
-                    LinkPick(link_id="l1", comment="  Alice liked it. "),
-                    LinkPick(link_id="L2", comment="Also listed as a paper."),
-                    LinkPick(link_id="L7", comment="?"),
+                    LinkPick(link_id="l1", reaction="  Alice liked it. "),
+                    LinkPick(link_id="L2", reaction="Also listed as a paper."),
+                    LinkPick(link_id="L7", reaction="?"),
                 ],
             ),
             Cluster(
                 title="Repeat",
                 summary="",
                 post_ids=[],
-                links=[LinkPick(link_id="L1", comment="dup")],
+                links=[LinkPick(link_id="L1", reaction="dup")],
             ),
         ],
-        papers=[LinkPick(link_id="[L2]", comment="")],
+        papers=[LinkPick(link_id="[L2]", reaction="")],
         research_post_ids=["P3", "P1", "P6", "P42"],
         discussions=[
             DiscussionPick(thread_id="t1", title="A/B", summary="Priors."),
@@ -150,8 +156,8 @@ def test_clean_plan_drops_unknown_and_duplicate_ids(week):
         ],
         workflow_post_ids=["P1", "P6"],
         news=[
-            LinkPick(link_id="L1", comment="dup"),
-            LinkPick(link_id="L9", comment=""),
+            LinkPick(link_id="L1", reaction="dup"),
+            LinkPick(link_id="L9", reaction=""),
         ],
     )
 
@@ -160,7 +166,7 @@ def test_clean_plan_drops_unknown_and_duplicate_ids(week):
     assert len(cleaned.clusters) == 1
     assert cleaned.clusters[0].post_ids == ["P2", "P1"]
     # The paper stays with the papers; the essay with its topic, once.
-    assert [(p.link_id, p.comment) for p in cleaned.clusters[0].links] == [
+    assert [(p.link_id, p.reaction) for p in cleaned.clusters[0].links] == [
         ("L1", "Alice liked it.")
     ]
     assert [pick.link_id for pick in cleaned.papers] == ["L2"]
@@ -171,11 +177,52 @@ def test_clean_plan_drops_unknown_and_duplicate_ids(week):
     assert cleaned.research_post_ids == ["P3"]
 
 
+def test_clean_plan_moves_news_coverage_to_the_news(week):
+    """A news outlet's article goes in the one-line news list, wherever filed."""
+    posts, _, threads = week
+    links = [
+        SharedLink(id="L1", url="https://theatlantic.com/ideas/2026/12/a"),
+        SharedLink(id="L2", url="https://arxiv.org/abs/2611.01234"),
+        SharedLink(id="L3", url="https://nytimes.com/2026/12/21/b.html"),
+        SharedLink(id="L4", url="https://reuters.com/c"),
+        SharedLink(id="L5", url="https://example.com/essay"),
+    ]
+    plan = _plan(
+        clusters=[
+            Cluster(
+                title="Pangram",
+                summary="Detectors.",
+                post_ids=["P1"],
+                links=[
+                    LinkPick(link_id="L1", reaction="Vauhini Vara regrets it."),
+                    LinkPick(link_id="L5", reaction=""),
+                ],
+            )
+        ],
+        papers=[
+            LinkPick(link_id="L2", reaction=""),
+            LinkPick(link_id="L3", reaction=""),
+        ],
+        news=[LinkPick(link_id="L4", reaction="")],
+    )
+
+    cleaned = clean_plan(plan, posts, links, threads)
+
+    assert [p.link_id for p in cleaned.clusters[0].links] == ["L5"]
+    assert [p.link_id for p in cleaned.papers] == ["L2"]
+    assert [(p.link_id, p.reaction) for p in cleaned.news] == [
+        ("L4", ""),
+        ("L3", ""),
+        ("L1", "Vauhini Vara regrets it."),
+    ]
+
+
 def test_system_instruction_asks_for_research_and_no_memes():
     """The reader's priorities, as the prompt states them."""
     assert "Papers and research" in SYSTEM_INSTRUCTION
     assert "Leave out jokes and memes" in SYSTEM_INSTRUCTION
-    assert "Leave it empty when they shared it without saying" in SYSTEM_INSTRUCTION
+    assert "Leave the reaction empty when they shared it" in SYSTEM_INSTRUCTION
+    assert 'never write "X shared..."' in SYSTEM_INSTRUCTION
 
 
 def _response(text, finish_reason="STOP", usage=True):

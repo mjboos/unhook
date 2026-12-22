@@ -48,6 +48,7 @@ TRACKING_PARAMS = frozenset(
         "ref_src",
         "si",
         "smid",  # The New York Times
+        "srsltid",  # Google
         "wbraid",
     }
 )
@@ -55,6 +56,107 @@ TRACKING_PARAMS = frozenset(
 # and on publications' custom ones alike, whose posts all live under /p/.
 SUBSTACK_SHARE_PARAMS = frozenset({"r", "showwelcomeonshare", "triedredirect"})
 _SUBSTACK_APP_PATH = re.compile(r"^/pub/(?P<publication>[\w-]+)(?P<post>/p/.+)$")
+# GitHub's card text for repositories that have no description of their own.
+_GITHUB_BOILERPLATE = re.compile(
+    r"^Contribute to \S+ development by creating an account on GitHub\.?$"
+)
+
+# What kind of page a link is, told to the model and used to keep news
+# coverage in the digest's one-line news list. Hosts match with subdomains.
+NEWS_HOSTS = frozenset(
+    {
+        "404media.co",
+        "apnews.com",
+        "arstechnica.com",
+        "axios.com",
+        "bbc.co.uk",
+        "bbc.com",
+        "bloomberg.com",
+        "businessinsider.com",
+        "cnbc.com",
+        "cnn.com",
+        "derstandard.at",
+        "economist.com",
+        "faz.net",
+        "fortune.com",
+        "ft.com",
+        "latimes.com",
+        "nbcnews.com",
+        "newyorker.com",
+        "npr.org",
+        "nytimes.com",
+        "politico.com",
+        "reuters.com",
+        "semafor.com",
+        "slate.com",
+        "spiegel.de",
+        "statnews.com",
+        "sueddeutsche.de",
+        "techcrunch.com",
+        "technologyreview.com",
+        "theatlantic.com",
+        "thebookseller.com",
+        "theguardian.com",
+        "theinformation.com",
+        "theregister.com",
+        "thetimes.com",
+        "theverge.com",
+        "time.com",
+        "vanityfair.com",
+        "vox.com",
+        "washingtonpost.com",
+        "wired.com",
+        "wsj.com",
+        "zeit.de",
+    }
+)
+PAPER_HOSTS = frozenset(
+    {
+        "academic.oup.com",
+        "aclanthology.org",
+        "alphaxiv.org",
+        "arxiv.org",
+        "biorxiv.org",
+        "cell.com",
+        "dl.acm.org",
+        "doi.org",
+        "elifesciences.org",
+        "frontiersin.org",
+        "hal.science",
+        "ieeexplore.ieee.org",
+        "jmlr.org",
+        "journals.plos.org",
+        "journals.sagepub.com",
+        "jstor.org",
+        "link.springer.com",
+        "medrxiv.org",
+        "neurips.cc",
+        "onlinelibrary.wiley.com",
+        "openreview.net",
+        "osf.io",
+        "papers.ssrn.com",
+        "pnas.org",
+        "proceedings.mlr.press",
+        "psyarxiv.com",
+        "pubmed.ncbi.nlm.nih.gov",
+        "royalsocietypublishing.org",
+        "sciencedirect.com",
+        "ssrn.com",
+        "tandfonline.com",
+        "zenodo.org",
+    }
+)
+# Hosts that publish both, told apart by path: journals' news sections, and
+# papers on sites that are mostly something else.
+_KIND_PATHS = (
+    ("science.org", "/content/article/", "news"),
+    ("nature.com", "/articles/d41586-", "news"),
+    ("science.org", "/doi/", "paper"),
+    ("nature.com", "/articles/s", "paper"),
+    ("nber.org", "/papers/", "paper"),
+    ("ncbi.nlm.nih.gov", "/pmc/", "paper"),
+)
+
 # arXiv papers get shared as /abs/, /pdf/ and versioned links to the same paper.
 _ARXIV_PATH = re.compile(r"^/(?:abs|pdf)/(?P<id>.+?)(?:v\d+)?(?:\.pdf)?$")
 
@@ -167,11 +269,34 @@ class SharedLink:
     post_ids: list[str] = field(default_factory=list)
 
     @property
+    def kind(self) -> str | None:
+        """``"paper"``, ``"news"``, or ``None`` when the site doesn't say."""
+        return link_kind(self.url)
+
+    @property
     def display_title(self) -> str:
         if self.title:
             return self.title
         short = self.url.removeprefix("https://")
         return short if len(short) <= 80 else f"{short[:77]}..."
+
+
+def link_kind(url: str) -> str | None:
+    """Whether ``url`` is a paper or news coverage, judged by its site."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().removeprefix("www.")
+    for kind_host, prefix, kind in _KIND_PATHS:
+        if _on_host(host, {kind_host}) and parts.path.startswith(prefix):
+            return kind
+    if _on_host(host, NEWS_HOSTS):
+        return "news"
+    if _on_host(host, PAPER_HOSTS):
+        return "paper"
+    return None
+
+
+def _on_host(host: str, hosts: set[str] | frozenset[str]) -> bool:
+    return any(host == known or host.endswith(f".{known}") for known in hosts)
 
 
 def normalize_url(url: object) -> str | None:
@@ -493,9 +618,8 @@ def _link_cards(post_data: dict) -> list[LinkCard]:
         card = cards.setdefault(normalized, LinkCard(url=normalized))
         if isinstance(title, str) and title and not card.title:
             card.title = title.strip()
-            card.description = (
-                description.strip() if isinstance(description, str) else ""
-            )
+            text = description.strip() if isinstance(description, str) else ""
+            card.description = "" if _GITHUB_BOILERPLATE.match(text) else text
 
     for url in _facet_links(post_data.get("record")):
         add(url)

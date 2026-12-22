@@ -29,7 +29,7 @@ jobs:
     env:
       BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
       BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GAPI }}
       # Optional repository variable; the CLI's default model is used if unset.
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
       SINCE_DAYS: ${{ inputs.since_days }}

@@ -263,7 +263,8 @@ uv run tox -e pre-commit
 - `.github/workflows/`: CI/CD workflows
   - `test.yml`: Runs tests and pre-commit on push/PR to main (Ubuntu + Windows, Python 3.12)
   - `integration.yml`: Manual dispatch for Bluesky integration test with EPUB export
-  - `kindle.yml`: Weekly Bluesky digest to Kindle, Monday 18:00 UTC, the boundary of the 168-hour digest window. Needs the `GEMINI_API_KEY` secret; an optional `GEMINI_MODEL` repository variable overrides the model. A failed run can be re-dispatched any time before the next Monday and rebuilds the same week
+  - `kindle.yml`: Weekly Bluesky digest to Kindle, Monday 18:00 UTC, the boundary of the 168-hour digest window. Needs the `GAPI` secret (passed to the CLI as `GEMINI_API_KEY`); an optional `GEMINI_MODEL` repository variable overrides the model. A failed run can be re-dispatched any time before the next Monday and rebuilds the same week
+  - `bsky-digest-test.yml`: Test run of the Bluesky digest on real data. Runs on a push to any branch but `main` that changes the workflow file itself (dispatch only works for files on `main`), and emails the EPUB and `report.json` to the sender's own address. The repository is public, so results are mailed, never uploaded as artifacts, and the log shows only counts and token usage
   - `gmail-kindle.yml`: Newsletter EPUB to Kindle from a Gmail label. The scheduled newsletter path. Its four cron entries (Monday 18:00, Wednesday 12:00, Friday 06:00 and Sunday 00:00 UTC) are exactly 42 hours apart all the way round the week, matching `WINDOW_HOURS`, so the digest windows tile the week without overlap or gaps. Change one and you must change the others; a `concurrency` group keeps a manual dispatch from racing the cron
   - `substack-kindle.yml`: Substack API EPUB to Kindle, **manual dispatch only**. Cloudflare returns 403 for every `*.substack.com` publication from GitHub-hosted runner IPs, which silently dropped 68 of 104 publications. Measured from a runner: no client-side mitigation changes this — not cipher ordering, browser headers, Chrome TLS/HTTP2 impersonation via `curl_cffi`, nor the RSS feed, which is challenged identically. Custom-domain publications (~34 of the list) are served from their own Cloudflare zones and still work, so dispatch remains useful for those. The run writes a per-publication report, prints it to the job summary, and fails when fewer than `MIN_REACHED_FRACTION` of publications were reachable. `SINCE_DAYS` must match the cadence — the pipeline keeps no record of what it already sent, so a wider window re-sends posts
 - `.env`: Credentials (not committed to git)
@@ -285,7 +286,7 @@ uv run tox -e pre-commit
 ### Authentication
 - Bluesky: Uses app passwords (not main account password), loaded from `.env` via `python-dotenv`
 - Gmail: Uses app passwords via IMAP (SMTP_USERNAME + GAPPPWD environment variables)
-- Gemini: `GEMINI_API_KEY`, read by `google-genai` itself
+- Gemini: `GEMINI_API_KEY`, read by `google-genai` itself (the GitHub secret is named `GAPI`)
 - `fetch_feed_posts()` in `feed.py` handles Bluesky authentication and API calls
 - `GmailService` in `gmail_service.py` handles Gmail IMAP connection
 

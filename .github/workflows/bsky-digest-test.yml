@@ -1,0 +1,95 @@
+name: Bluesky digest test run
+
+# Builds the digest from the last few days and emails it, with the run
+# report, to the sender's own inbox rather than the Kindle, to try a change
+# on real data before it is merged.
+#
+# It runs when this file changes on any branch but main, because "Run
+# workflow" only offers workflow files that are already on main. Edit the
+# file (for example SINCE_DAYS below) and push to run it again.
+#
+# The repository is public: anyone can read this job's log and download its
+# artifacts. So the EPUB and report are mailed, never uploaded, and the log
+# shows only counts and token usage.
+on:
+  push:
+    branches-ignore:
+      - main
+    paths:
+      - .github/workflows/bsky-digest-test.yml
+  workflow_dispatch:
+    inputs:
+      since_days:
+        description: "Days of timeline to include"
+        required: false
+        default: "7"
+      limit:
+        description: "Maximum number of timeline posts to fetch"
+        required: false
+        default: "2000"
+
+concurrency:
+  group: bluesky-digest-test
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    env:
+      BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+      BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+      GEMINI_API_KEY: ${{ secrets.GAPI }}
+      # Optional repository variable; the CLI's default model is used if unset.
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      SINCE_DAYS: ${{ inputs.since_days || '7' }}
+      LIMIT: ${{ inputs.limit || '2000' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Build Bluesky digest
+        id: export
+        run: |
+          uv run python -m unhook.cmd bsky-digest \
+            --since-days "$SINCE_DAYS" \
+            --limit "$LIMIT" \
+            --output-dir exports \
+            --file-prefix bluesky-digest-test \
+            --report-json exports/report.json | tee digest.log
+
+          {
+            echo "### Bluesky digest test run"
+            echo '```'
+            grep -v "^Saved EPUB\|^Wrote run report" digest.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if ls exports/*.epub 1> /dev/null 2>&1; then
+            du -h exports/*.epub
+            echo "epub_created=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "epub_created=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Email digest and report to the sender
+        if: steps.export.outputs.epub_created == 'true'
+        uses: dawidd6/action-send-mail@v5
+        with:
+          server_address: smtp.gmail.com
+          server_port: 587
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.GAPPPWD }}
+          secure: false
+          subject: "Bluesky digest test run"
+          to: ${{ secrets.SMTP_USERNAME }}
+          from: "Github actions <${{ secrets.SMTP_USERNAME }}>"
+          body: "Test run of the weekly Bluesky digest. report.json lists what the model put in each section."
+          attachments: "exports/*.epub,exports/report.json"

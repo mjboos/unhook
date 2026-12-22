@@ -107,13 +107,14 @@ Go to **Settings → Secrets and variables → Actions → New repository secret
 - `AMAZON_KINDLE_ADDRESS`: Your Kindle send-to-Kindle email address
 - `BLUESKY_HANDLE`: Your Bluesky handle (only needed for Bluesky workflows)
 - `BLUESKY_APP_PASSWORD`: Bluesky app password (only needed for Bluesky workflows)
-- `GEMINI_API_KEY`: Gemini API key (only needed for the Bluesky digest). To use a different model than the default, set a `GEMINI_MODEL` repository variable
+- `GAPI`: Gemini API key (only needed for the Bluesky digest; the workflows pass it to the CLI as `GEMINI_API_KEY`). To use a different model than the default, set a `GEMINI_MODEL` repository variable
 
 ### 3) What each workflow does
 
 - **`test.yml`** (push/PR to `main`): Runs tests and pre-commit checks on CI. No secrets required.
 - **`integration.yml`** (manual only): Fetches Bluesky posts and exports an EPUB for smoke testing. Requires `BLUESKY_HANDLE` and `BLUESKY_APP_PASSWORD`.
-- **`kindle.yml`** (scheduled + manual): Every Monday at 18:00 UTC, builds the weekly Bluesky digest for the week just ended and emails it to your Kindle. Requires all Bluesky + Gmail/Kindle secrets and `GEMINI_API_KEY`.
+- **`kindle.yml`** (scheduled + manual): Every Monday at 18:00 UTC, builds the weekly Bluesky digest for the week just ended and emails it to your Kindle. Requires all Bluesky + Gmail/Kindle secrets and `GAPI`.
+- **`bsky-digest-test.yml`** (on push to a branch, when the file itself changes): Builds the Bluesky digest from the last 7 days and emails the EPUB and its run report to the sender's own address, to try changes on real data before merging. Needs the same secrets as `kindle.yml`.
 - **`substack-kindle.yml`** (scheduled + manual): Daily at 18:00 UTC, fetches recent posts from the Substack publications listed in the `SUBSTACK_PUBLICATIONS` repository variable, builds an EPUB, and emails it to your Kindle. Requires `SMTP_USERNAME`, `GAPPPWD`, `AMAZON_KINDLE_ADDRESS`; set the optional `SUBSTACK_SID` secret to include subscriber-only posts you have access to.
 
 Both `kindle.yml` and `substack-kindle.yml` also support manual runs via **Run workflow** with custom inputs (for example `since_days` or `publications`).

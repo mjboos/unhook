@@ -243,6 +243,71 @@ def bsky_digest(
 
 
 @app.command()
+def bsky_export(
+    output: Path = typer.Option(
+        None,
+        help="JSON file to write (default: exports/bluesky-week-<end date>.json)",
+    ),
+    window_hours: float = typer.Option(
+        WEEK_HOURS,
+        help=(
+            "Length of each period in hours, measured from a fixed anchor so "
+            "consecutive runs tile exactly. 168 is weekly"
+        ),
+    ),
+    anchor: datetime = typer.Option(
+        None,
+        formats=["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"],
+        help="Any instant sitting on a period boundary (default: Mon 18:00 UTC)",
+    ),
+    since_days: float = typer.Option(
+        None,
+        help="Ignore the schedule and export the last N days instead",
+    ),
+    limit: int = typer.Option(
+        DEFAULT_LIMIT, help="Maximum number of timeline posts to fetch"
+    ),
+    min_replies: int = typer.Option(
+        DEFAULT_MIN_REPLIES,
+        help="Replies a post needs before its conversation is fetched in full",
+    ),
+    max_threads: int = typer.Option(
+        DEFAULT_MAX_THREADS, help="Maximum number of conversations to fetch in full"
+    ),
+) -> None:
+    """Export a week of your Bluesky timeline as JSON, for an agent to read.
+
+    Writes every post with its full text and URL, the links people shared,
+    grouped by URL with everyone who shared each, and busy conversations in
+    full. Nothing is summarised and no model is called.
+
+    Requires BLUESKY_HANDLE and BLUESKY_APP_PASSWORD.
+    """
+    from dotenv import load_dotenv
+
+    from unhook.bsky_export import export_bsky_week
+
+    load_dotenv()
+    window = _resolve_window(since_days, window_hours, anchor)
+    output = output or Path("exports") / f"bluesky-week-{window.end:%Y-%m-%d}.json"
+
+    result = export_bsky_week(
+        output,
+        window,
+        limit=limit,
+        min_replies=min_replies,
+        max_threads=max_threads,
+    )
+    for line in result.summary_lines():
+        typer.echo(line)
+
+    if result.output_path:
+        typer.echo(f"Wrote {result.output_path}")
+    else:
+        typer.echo("No posts found in the window. Skipping.", err=True)
+
+
+@app.command()
 def gmail_to_kindle(
     output_dir: Path = typer.Option(Path("exports"), help="Directory to save EPUBs"),
     window_hours: float = typer.Option(

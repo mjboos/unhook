@@ -68,6 +68,22 @@ uv run unhook export-epub --file-prefix my-digest    # custom filename prefix
 uv run unhook export-epub --output-dir ./out         # custom output directory
 ```
 
+### Exporting a Week for an Agent
+Write a week of the timeline to JSON, with no model call, for an agent or
+script to read:
+```bash
+uv run unhook bsky-export                            # last closed week, Mon 18:00 -> Mon 18:00 UTC
+uv run unhook bsky-export --since-days 7             # trailing 7 days instead
+uv run unhook bsky-export --output week.json         # default: exports/bluesky-week-<end date>.json
+```
+
+The file holds the posts with full text and web URLs (reposts merged,
+self-threads folded in, quoted text inlined), the links they share grouped
+by normalised URL with everyone who shared each (`kind` is `paper` or
+`news` when the site makes that plain), and busy conversations fetched in
+full. It is `digest_collect`'s output written out as plain data
+(`bsky_export.py`); an `about` field in the file describes it.
+
 ### Weekly Bluesky Digest
 Summarise the week's timeline with one Gemini call and export a sectioned
 EPUB. This is what `kindle.yml` sends every Monday:
@@ -246,6 +262,7 @@ uv run tox -e pre-commit
   - `fetch`: Fetch Bluesky timeline posts and save to parquet
   - `export-epub`: Fetch posts and export as EPUB with images
   - `bsky-digest`: Weekly Bluesky digest, clustered and summarised by Gemini
+  - `bsky-export`: A week of the timeline as JSON, for an agent to read
   - `gmail-to-kindle`: Fetch Gmail emails by label and export as EPUB
   - `substack-to-kindle`: Fetch Substack posts via JSON API and export as EPUB
   - `list-subscriptions`: List Substack subscriptions to build `SUBSTACK_PUBLICATIONS`
@@ -262,6 +279,7 @@ uv run tox -e pre-commit
   - `digest_llm.py`: The single Gemini call (`google-genai`, structured output into the `DigestPlan` pydantic schema), the prompt, and `clean_plan`
   - `digest_epub.py`: Sectioned digest EPUB (overview, topics, papers and research, discussions, AI/ML workflows, news)
   - `digest_service.py`: Digest orchestration, size fallback, run report
+  - `bsky_export.py`: The week's posts, links and conversations as JSON, with no model call
   - `gmail_service.py`: Gmail IMAP client for fetching emails by label, filtered to an exact `Window` (IMAP `SINCE` is only date-granular, so it serves as a coarse prefilter)
   - `window.py`: Digest windows that tile the calendar from a fixed anchor, so a stateless digest neither repeats nor skips content
   - `email_content.py`: Email content parsing (HTML/text bodies, inline images, external image extraction)
@@ -275,7 +293,7 @@ uv run tox -e pre-commit
   - `test.yml`: Runs tests and pre-commit on push/PR to main (Ubuntu + Windows, Python 3.12)
   - `integration.yml`: Manual dispatch for Bluesky integration test with EPUB export
   - `kindle.yml`: Weekly Bluesky digest to Kindle, Monday 18:00 UTC, the boundary of the 168-hour digest window. Needs the `GAPI` secret (passed to the CLI as `GEMINI_API_KEY`); an optional `GEMINI_MODEL` repository variable overrides the model. A failed run can be re-dispatched any time before the next Monday and rebuilds the same week
-  - `bsky-digest-test.yml`: Test run of the Bluesky digest on real data. Runs on a push to any branch but `main` that changes the workflow file itself or the digest prompt, `digest_llm.py` (dispatch only works for files on `main`), and emails the EPUB and `report.json` to the sender's own address. The repository is public, so results are mailed, never uploaded as artifacts, and the log shows only counts and token usage
+  - `bsky-export-test.yml`: Test run of `bsky-export` on real data. Runs on a push to any branch but `main` that changes the workflow file itself or `bsky_export.py` (dispatch only works for files on `main`), and emails the JSON to the sender's own address. The repository is public, so the export is mailed, never uploaded as an artifact, and the log shows only counts
   - `gmail-kindle.yml`: Newsletter EPUB to Kindle from a Gmail label. The scheduled newsletter path. Its four cron entries (Monday 18:00, Wednesday 12:00, Friday 06:00 and Sunday 00:00 UTC) are exactly 42 hours apart all the way round the week, matching `WINDOW_HOURS`, so the digest windows tile the week without overlap or gaps. Change one and you must change the others; a `concurrency` group keeps a manual dispatch from racing the cron
   - `substack-kindle.yml`: Substack API EPUB to Kindle, **manual dispatch only**. Cloudflare returns 403 for every `*.substack.com` publication from GitHub-hosted runner IPs, which silently dropped 68 of 104 publications. Measured from a runner: no client-side mitigation changes this — not cipher ordering, browser headers, Chrome TLS/HTTP2 impersonation via `curl_cffi`, nor the RSS feed, which is challenged identically. Custom-domain publications (~34 of the list) are served from their own Cloudflare zones and still work, so dispatch remains useful for those. The run writes a per-publication report, prints it to the job summary, and fails when fewer than `MIN_REACHED_FRACTION` of publications were reachable. `SINCE_DAYS` must match the cadence — the pipeline keeps no record of what it already sent, so a wider window re-sends posts
 - `.env`: Credentials (not committed to git)

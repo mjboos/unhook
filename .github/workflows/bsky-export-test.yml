@@ -1,0 +1,91 @@
+name: Bluesky export test run
+
+# Exports the last closed week of the timeline (bsky-export) and emails the
+# JSON to the sender's own inbox, to try the export, or an agent reading
+# it, on real data before a change is merged.
+#
+# It runs when this file or the export changes on any branch but main,
+# because "Run workflow" only offers workflow files that are already on
+# main. To run it again without a code change, edit this file and push.
+#
+# The repository is public: anyone can read this job's log and download its
+# artifacts. So the export is mailed, never uploaded, and the log shows
+# only counts.
+on:
+  push:
+    branches-ignore:
+      - main
+    paths:
+      - .github/workflows/bsky-export-test.yml
+      - src/unhook/bsky_export.py
+  workflow_dispatch:
+    inputs:
+      since_days:
+        description: "Days of timeline to include (empty: the last closed week)"
+        required: false
+        default: ""
+      limit:
+        description: "Maximum number of timeline items to fetch (empty: the CLI's default)"
+        required: false
+        default: ""
+
+concurrency:
+  group: bluesky-export-test
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    env:
+      BLUESKY_HANDLE: ${{ secrets.BLUESKY_HANDLE }}
+      BLUESKY_APP_PASSWORD: ${{ secrets.BLUESKY_APP_PASSWORD }}
+      SINCE_DAYS: ${{ inputs.since_days }}
+      LIMIT: ${{ inputs.limit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Export the week
+        id: export
+        run: |
+          uv run python -m unhook.cmd bsky-export \
+            ${SINCE_DAYS:+--since-days "$SINCE_DAYS"} \
+            ${LIMIT:+--limit "$LIMIT"} \
+            --output exports/bluesky-week.json | tee export.log
+
+          {
+            echo "### Bluesky export test run"
+            echo '```'
+            grep -v "^Wrote " export.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -f exports/bluesky-week.json ]; then
+            du -h exports/bluesky-week.json
+            echo "exported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exported=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Email the export to the sender
+        if: steps.export.outputs.exported == 'true'
+        uses: dawidd6/action-send-mail@v5
+        with:
+          server_address: smtp.gmail.com
+          server_port: 587
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.GAPPPWD }}
+          secure: false
+          subject: "Bluesky export test run"
+          to: ${{ secrets.SMTP_USERNAME }}
+          from: "Github actions <${{ secrets.SMTP_USERNAME }}>"
+          body: "Last week's Bluesky timeline as JSON (unhook bsky-export), for an agent to read."
+          attachments: "exports/bluesky-week.json"

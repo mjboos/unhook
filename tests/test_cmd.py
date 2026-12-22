@@ -646,3 +646,63 @@ def test_bsky_digest_reads_model_from_dotenv(
 def test_tracebacks_hide_local_variables():
     """Tracebacks in public Actions logs must not print local variables."""
     assert app.pretty_exceptions_show_locals is False
+
+
+@pytest.fixture
+def export_result(tmp_path):
+    """A finished export, as export_bsky_week returns it."""
+    from unhook.bsky_export import ExportResult
+    from unhook.window import Window
+
+    window = Window(
+        start=datetime(2026, 11, 23, 18, tzinfo=UTC),
+        end=datetime(2026, 11, 30, 18, tzinfo=UTC),
+    )
+    return ExportResult(window=window, output_path=tmp_path / "week.json")
+
+
+def test_bsky_export_last_closed_week(runner: CliRunner, no_dotenv, export_result):
+    """By default it exports the last closed week to a dated file."""
+    with patch(
+        "unhook.bsky_export.export_bsky_week", return_value=export_result
+    ) as export:
+        result = runner.invoke(app, ["bsky-export", "--limit", "300"])
+
+    assert result.exit_code == 0, result.output
+    output, window = export.call_args.args
+    assert window.hours == 168
+    assert window.end.strftime("%a %H:%M") == "Mon 18:00"
+    assert output == Path("exports") / f"bluesky-week-{window.end:%Y-%m-%d}.json"
+    assert export.call_args.kwargs == {
+        "limit": 300,
+        "min_replies": 5,
+        "max_threads": 25,
+    }
+    assert f"Wrote {export_result.output_path}" in result.output
+
+
+def test_bsky_export_backfill_to_chosen_file(
+    runner: CliRunner, no_dotenv, export_result, tmp_path
+):
+    """--since-days exports a trailing window to the file given."""
+    output = tmp_path / "custom.json"
+    with patch(
+        "unhook.bsky_export.export_bsky_week", return_value=export_result
+    ) as export:
+        result = runner.invoke(
+            app, ["bsky-export", "--since-days", "3", "--output", str(output)]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert "Backfill window" in result.output
+    assert export.call_args.args[0] == output
+
+
+def test_bsky_export_empty_week(runner: CliRunner, no_dotenv, export_result):
+    """An empty window says so and writes nothing."""
+    export_result.output_path = None
+    with patch("unhook.bsky_export.export_bsky_week", return_value=export_result):
+        result = runner.invoke(app, ["bsky-export"])
+
+    assert result.exit_code == 0
+    assert "No posts found" in result.output
